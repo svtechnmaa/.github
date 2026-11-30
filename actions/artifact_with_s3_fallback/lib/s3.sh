@@ -30,6 +30,7 @@ cleanup_s3() {
 
 init_s3() {
   local curl_version curl_major curl_minor workflow_path
+  local min_major=${1:-7} min_minor=${2:-87}
   echo "::warning::GitHub artifact failed; trying SeaweedFS S3."
   temp_dir=$(mktemp -d "$RUNNER_TEMP/artifact.XXXXXX")
   archive="$temp_dir/content"
@@ -38,13 +39,13 @@ init_s3() {
   # Earlier curl versions do not use x-amz-content-sha256 as the payload hash
   # when signing --upload-file, so they cannot authenticate these S3 PUTs.
   if ! curl_version=$(curl --version) || [[ ! "$curl_version" =~ ^curl[[:space:]]+([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-    echo '::error::Unable to determine curl version; S3 fallback requires curl 7.87.0 or newer.'
+    echo "::error::Unable to determine curl version. S3 fallback requires curl $min_major.$min_minor.0 or newer."
     exit 1
   fi
   curl_major=${BASH_REMATCH[1]}
   curl_minor=${BASH_REMATCH[2]}
-  if ((10#$curl_major < 7 || (10#$curl_major == 7 && 10#$curl_minor < 87))); then
-    echo "::error::S3 fallback requires curl 7.87.0 or newer for SigV4 uploads; found $curl_major.$curl_minor.${BASH_REMATCH[3]}."
+  if ((10#$curl_major < min_major || (10#$curl_major == min_major && 10#$curl_minor < min_minor))); then
+    echo "::error::S3 fallback requires curl $min_major.$min_minor.0 or newer for SigV4. Found $curl_major.$curl_minor.${BASH_REMATCH[3]}."
     exit 1
   fi
 

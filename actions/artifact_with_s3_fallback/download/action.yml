@@ -1,17 +1,37 @@
 name: Download artifact with SeaweedFS fallback
-description: Download a named artifact through S3 if the GitHub download fails.
+description: Download GitHub artifacts and restore missing results from SeaweedFS.
 inputs:
   name:
-    description: Name of the artifact to download
-    default: artifact
+    description: Name of the artifact to download; empty selects all matching artifacts
+  artifact-ids:
+    description: Comma-separated GitHub artifact IDs; mutually exclusive with name
   path:
-    description: Directory where the artifact is restored; defaults to the workspace
+    description: Destination directory; defaults to the workspace
     default: ${{ github.workspace }}
+  pattern:
+    description: Glob matching artifact names; ignored with name or artifact-ids
+  merge-multiple:
+    description: Restore multiple matching artifacts into the same directory
+    default: 'false'
+  github-token:
+    description: GitHub token required for downloads from another repository or run
+  repository:
+    description: Repository in owner/repo format when using github-token
+    default: ${{ github.repository }}
+  run-id:
+    description: Workflow run ID when using github-token
+    default: ${{ github.run_id }}
+  skip-decompress:
+    description: Preserve the downloaded archive instead of extracting it
+    default: 'false'
+  digest-mismatch:
+    description: Behavior on checksum mismatch; ignore, info, warn, or error
+    default: error
   s3-access-key:
-    description: SeaweedFS access key; only used during fallback
+    description: SeaweedFS access key; only used when consulting S3
     required: false
   s3-secret-key:
-    description: SeaweedFS secret key; only used during fallback
+    description: SeaweedFS secret key; only used when consulting S3
     required: false
   s3-endpoint:
     description: S3 compatible endpoint
@@ -28,8 +48,11 @@ inputs:
     default: '3'
 outputs:
   download-path:
-    description: Absolute path where the artifact was restored
-    value: ${{ steps.download.outputs.download-path || steps.fallback.outputs.download-path }}
+    description: Absolute path where artifacts were restored
+    value: >-
+      ${{ steps.publish.outputs.download-path || steps.fallback.outputs.download-path ||
+        steps.bulk.outputs.download-path ||
+        (steps.validate.outputs.staging == '' && steps.download.outputs.download-path) || '' }}
 runs:
   using: composite
   steps:
@@ -40,29 +63,95 @@ runs:
       env:
         ARTIFACT_ACTION_PATH: ${{ github.action_path }}
         NAME: ${{ inputs.name }}
+        IDS: ${{ inputs.artifact-ids }}
+        MERGE: ${{ inputs.merge-multiple }}
+        SKIP_DECOMPRESS: ${{ inputs.skip-decompress }}
+        DIGEST: ${{ inputs.digest-mismatch }}
         S3_RETRY_COUNT: ${{ inputs.s3-retry-count }}
+        REPOSITORY: ${{ inputs.repository }}
+        RUN_ID: ${{ inputs.run-id }}
+        HAS_TOKEN: ${{ inputs.github-token != '' }}
+        HAS_S3: ${{ inputs.s3-access-key != '' && inputs.s3-secret-key != '' }}
       run: |
         set -euo pipefail
         source "$ARTIFACT_ACTION_PATH/../lib/validate.sh"
         validate_retry_count "$S3_RETRY_COUNT"
-        export_artifact_name "$NAME"
+        for value in "$MERGE" "$SKIP_DECOMPRESS"; do
+          case "$value" in
+            true|True|TRUE|false|False|FALSE) ;;
+            *) echo '::error::merge-multiple and skip-decompress must be booleans'; exit 1 ;;
+          esac
+        done
+        case "${DIGEST:-error}" in
+          ignore|info|warn|error) ;;
+          *) echo '::error::digest-mismatch must be ignore, info, warn, or error'; exit 1 ;;
+        esac
+        if [[ "$NAME" == *[![:space:]]* ]]; then
+          export_artifact_name "$NAME"
+          if [[ "$IDS" == *[![:space:]]* ]]; then
+            echo '::error::name and artifact-ids are mutually exclusive'
+            exit 1
+          fi
+        fi
+        if [[ "$REPOSITORY" != "$GITHUB_REPOSITORY" || "$RUN_ID" != "$GITHUB_RUN_ID" ]]; then
+          if [[ "$HAS_TOKEN" != true ]]; then
+            echo '::error::github-token is required to download from another repository or run'
+            exit 1
+          fi
+        elif [[ "$HAS_S3" == true && "$IDS" != *[![:space:]]* ]]; then
+          if [[ "$NAME" == *[![:space:]]* ]]; then
+            staging=$(mktemp -d "$RUNNER_TEMP/artifact-github.XXXXXX")
+            echo "staging=$staging" >> "$GITHUB_OUTPUT"
+          else
+            echo 'bulk=true' >> "$GITHUB_OUTPUT"
+          fi
+        fi
 
     - name: Download from GitHub
       id: download
-      if: ${{ always() && steps.validate.outcome == 'success' }}
-      continue-on-error: true
+      if: ${{ always() && steps.validate.outcome == 'success' && steps.validate.outputs.bulk != 'true' }}
+      continue-on-error: ${{ steps.validate.outputs.staging != '' }}
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: ${{ steps.validate.outputs.name }}
-        path: ${{ inputs.path }}
+        artifact-ids: ${{ inputs.artifact-ids }}
+        path: ${{ steps.validate.outputs.staging || inputs.path }}
+        pattern: ${{ inputs.pattern }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        github-token: ${{ inputs.github-token }}
+        repository: ${{ inputs.repository }}
+        run-id: ${{ inputs.run-id }}
+        skip-decompress: ${{ inputs.skip-decompress }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
 
-    - name: Download through SeaweedFS
+    - name: Publish verified named artifact from GitHub
+      id: publish
+      if: ${{ always() && steps.validate.outputs.staging != '' }}
+      shell: bash
+      env:
+        ARTIFACT_ACTION_PATH: ${{ github.action_path }}
+        ARTIFACT_PATH: ${{ inputs.path }}
+        STAGING: ${{ steps.validate.outputs.staging }}
+        DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+      run: |
+        set -euo pipefail
+        trap 'rm -rf -- "$STAGING"' EXIT
+        if [[ "$DOWNLOAD_OUTCOME" == success ]]; then
+          source "$ARTIFACT_ACTION_PATH/../lib/validate.sh"
+          resolve_artifact_path
+          copy_artifact_contents "$STAGING" "$ARTIFACT_PATH"
+          export_download_path
+        fi
+
+    - name: Download named artifact through SeaweedFS
       id: fallback
-      if: ${{ always() && steps.download.outcome == 'failure' }}
+      if: ${{ always() && steps.validate.outputs.staging != '' && steps.download.outcome == 'failure' }}
       shell: bash
       env:
         ARTIFACT_NAME: ${{ steps.validate.outputs.name }}
         ARTIFACT_PATH: ${{ inputs.path }}
+        ARTIFACT_SKIP_DECOMPRESS: ${{ inputs.skip-decompress }}
+        ARTIFACT_DIGEST_MISMATCH: ${{ inputs.digest-mismatch || 'error' }}
         ARTIFACT_S3_ENDPOINT: ${{ inputs.s3-endpoint }}
         ARTIFACT_S3_BUCKET: ${{ inputs.s3-bucket }}
         ARTIFACT_S3_RETRY_COUNT: ${{ inputs.s3-retry-count }}
@@ -71,3 +160,47 @@ runs:
         AWS_SECRET_ACCESS_KEY: ${{ inputs.s3-secret-key }}
         ARTIFACT_ACTION_PATH: ${{ github.action_path }}
       run: bash "$ARTIFACT_ACTION_PATH/../lib/download.sh"
+
+    - name: Download matching artifacts from GitHub and SeaweedFS
+      id: bulk
+      if: ${{ always() && steps.validate.outcome == 'success' && steps.validate.outputs.bulk == 'true' }}
+      uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+      env:
+        ARTIFACT_ACTION_PATH: ${{ github.action_path }}
+        ARTIFACT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        ARTIFACT_PATH: ${{ inputs.path }}
+        ARTIFACT_PATTERN: ${{ inputs.pattern }}
+        ARTIFACT_MERGE_MULTIPLE: ${{ inputs.merge-multiple }}
+        ARTIFACT_SKIP_DECOMPRESS: ${{ inputs.skip-decompress }}
+        ARTIFACT_DIGEST_MISMATCH: ${{ inputs.digest-mismatch || 'error' }}
+        ARTIFACT_S3_ENDPOINT: ${{ inputs.s3-endpoint }}
+        ARTIFACT_S3_BUCKET: ${{ inputs.s3-bucket }}
+        ARTIFACT_S3_RETRY_COUNT: ${{ inputs.s3-retry-count }}
+        AWS_DEFAULT_REGION: ${{ inputs.s3-region }}
+        AWS_ACCESS_KEY_ID: ${{ inputs.s3-access-key }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.s3-secret-key }}
+      with:
+        script: |
+          const { spawnSync } = require('node:child_process');
+          const fs = require('node:fs/promises');
+          const path = require('node:path');
+          const deps = await fs.mkdtemp(path.join(process.env.RUNNER_TEMP, 'artifact-download-'));
+          try {
+            for (const file of ['package.json', 'package-lock.json', 'download-many.mjs']) {
+              await fs.copyFile(path.join(process.env.ARTIFACT_ACTION_PATH, file), path.join(deps, file));
+            }
+            const npmEnv = { ...process.env };
+            for (const key of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'ARTIFACT_GITHUB_TOKEN',
+              'INPUT_GITHUB-TOKEN', 'ACTIONS_RUNTIME_TOKEN']) {
+              delete npmEnv[key];
+            }
+            await exec.exec('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
+              cwd: deps, env: npmEnv
+            });
+            // Keep the Actions runtime token available for the internal artifact API.
+            const result = spawnSync(process.execPath, [path.join(deps, 'download-many.mjs')], { stdio: 'inherit' });
+            if (result.error) throw result.error;
+            if (result.status !== 0) throw new Error('Artifact download process failed: ' + (result.signal || result.status));
+          } finally {
+            await fs.rm(deps, { recursive: true, force: true });
+          }

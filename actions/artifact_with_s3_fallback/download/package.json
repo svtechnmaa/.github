@@ -1,0 +1,12 @@
+{
+  "name": "artifact-with-s3-fallback-download",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@actions/artifact": "6.3.1",
+    "minimatch": "10.2.6",
+    "saxes": "6.0.0"
+  }
+}
