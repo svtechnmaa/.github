@@ -71,19 +71,50 @@ const job0 = 'trivy-scan-results-0';
 const job1 = 'trivy-scan-results-1';
 const github = [{ id: 10, name: job0, body: 'job 0 original GitHub report' }];
 
-test('partial rerun combines the original GitHub report and latest S3 report', async (t) => {
+test('partial rerun prefers newer S3 report over the same GitHub name and keeps other reports', async (t) => {
   const { dest, promise } = await runDownload(t, {
-    github,
+    github: [...github, { id: 11, name: job1, createdAt: '2026-11-26T00:01:30Z', body: 'old GitHub report' }],
     s3: { [key(1, job1)]: 'old S3 report', [key(2, job1)]: 'current S3 report' },
+    s3Timestamps: { [key(2, job1)]: '2026-11-26T00:02:00Z' },
   }, '2');
   await promise;
   assert.equal(await readFile(path.join(dest, job0, job0), 'utf8'), github[0].body);
   assert.equal(await readFile(path.join(dest, job1, job1), 'utf8'), 'current S3 report');
 });
 
-test('failed partial GitHub download is discarded before restoring S3', async (t) => {
+test('a newer GitHub report takes priority over older SeaweedFS content', async (t) => {
   const { dest, promise } = await runDownload(t, {
-    github: [...github, { id: 11, name: job1, partial: true }],
+    github: [{ id: 11, name: job1, createdAt: '2026-11-26T00:02:00Z', body: 'current GitHub report' }],
+    s3: { [key(1, job1)]: 'old S3 report' },
+  }, '2');
+  await promise;
+  assert.equal(await readFile(path.join(dest, job1), 'utf8'), 'current GitHub report');
+});
+
+test('an unavailable newer S3 object does not silently download a stale version', async (t) => {
+  const latest = key(2, job1);
+  const { dest, promise } = await runDownload(t, {
+    github: [{ id: 11, name: job1, createdAt: '2026-11-26T00:01:30Z', body: 'old GitHub report' }],
+    s3: { [key(1, job1)]: 'old S3 report', [latest]: 'current S3 report' },
+    s3Timestamps: { [latest]: '2026-11-26T00:02:00Z' },
+    s3Unavailable: [latest],
+  }, '2');
+  await assert.rejects(promise, { code: 1, stderr: /Selected S3 artifact .* is unavailable/ });
+  await assert.rejects(access(dest), { code: 'ENOENT' });
+});
+
+test('duplicate name requires timestamps before selecting a version', async (t) => {
+  const { dest, promise } = await runDownload(t, {
+    github: [{ id: 11, name: job1, body: 'undated GitHub report' }],
+    s3: { [key(1, job1)]: 'S3 report' },
+  });
+  await assert.rejects(promise, { code: 1, stderr: /Missing or invalid timestamps/ });
+  await assert.rejects(access(dest), { code: 'ENOENT' });
+});
+
+test('failed partial GitHub download is discarded before restoring S3 at the same timestamp', async (t) => {
+  const { dest, promise } = await runDownload(t, {
+    github: [...github, { id: 11, name: job1, createdAt: '2026-11-26T00:01:00Z', partial: true }],
     s3: { [key(1, job1)]: 'intact S3 report' },
   });
   const { stdout } = await promise;
@@ -93,14 +124,13 @@ test('failed partial GitHub download is discarded before restoring S3', async (t
   await assert.rejects(access(path.join(dest, job1, 'github-only.txt')), { code: 'ENOENT' });
 });
 
-test('unavailable GitHub listing warns and still restores matching S3 artifacts', async (t) => {
+test('unavailable GitHub listing fails even when S3 has matching artifacts', async (t) => {
   const { dest, promise } = await runDownload(t, {
     githubListError: true,
     s3: { [key(1, job1)]: 'intact S3 report' },
   });
-  const { stdout } = await promise;
-  assert.match(stdout, /GitHub artifact listing failed/);
-  assert.equal(await readFile(path.join(dest, job1), 'utf8'), 'intact S3 report');
+  await assert.rejects(promise, { code: 1, stderr: /Unable to list GitHub artifacts: GitHub listing unavailable/ });
+  await assert.rejects(access(dest), { code: 'ENOENT' });
 });
 
 test('unavailable GitHub listing fails when S3 has no matching artifact', async (t) => {

@@ -60,6 +60,9 @@ candidates+=("$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$ARTIFACT_NAME.tar.gz")
 
 found=false
 for key in "${candidates[@]}"; do
+  if [[ -n "${ARTIFACT_S3_KEY:-}" && "$key" != "$ARTIFACT_S3_KEY" ]]; then
+    continue
+  fi
   if download_archive "$key"; then
     found=true
     break
@@ -68,7 +71,11 @@ for key in "${candidates[@]}"; do
   fi
 done
 if [[ "$found" == false ]]; then
-  echo "::error::Artifact '$ARTIFACT_NAME' not found in S3 for run $GITHUB_RUN_ID (attempts $attempt through 1)."
+  if [[ -n "${ARTIFACT_S3_KEY:-}" ]]; then
+    echo "::error::Selected S3 artifact '$ARTIFACT_S3_KEY' is unavailable."
+  else
+    echo "::error::Artifact '$ARTIFACT_NAME' not found in S3 for run $GITHUB_RUN_ID (attempts $attempt through 1)."
+  fi
   exit 1
 fi
 

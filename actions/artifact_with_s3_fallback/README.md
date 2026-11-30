@@ -44,13 +44,14 @@ The download action accepts the inputs from
 | `digest-mismatch` | Defaults to `error`. Also accepts `ignore`, `info` and `warn` for both GitHub and S3 digest mismatches. Malformed S3 digest metadata always fails. |
 
 For same-run pattern or all-artifact downloads with S3 credentials, results from
-both backends are combined by name. If both backends have a matching name, the
-GitHub copy takes priority and the S3 copy is tried if the GitHub transfer fails.
+both backends are combined by name. SeaweedFS selection starts with the latest
+attempt that has the artifact. When both backends contain the same name, the
+action compares GitHub's creation time with the selected S3 object's last
+modified time. The newer copy is used. Equal timestamps prefer GitHub, with S3
+available if that GitHub transfer fails. Missing or invalid timestamps prevent
+selection, and a failed download of a newer copy does not restore an older one.
 With `merge-multiple: true`, publish order is alphabetical by artifact name.
-If GitHub cannot list artifacts, the action restores matching S3 copies when
-available and warns that the GitHub list could not be read. A failed S3 listing
-fails the bulk download because the action cannot determine which fallback
-artifacts are present.
+Both listings must succeed before any bulk download starts.
 
 Upload exposes GitHub's `artifact-id`, `artifact-url` and `artifact-digest`
 when GitHub stores the artifact. These are empty for S3 uploads. Download
@@ -213,7 +214,7 @@ uncompressed tar file. Downloads verify SHA-256 before restoring files when the
 metadata is present; older objects without checksum metadata remain readable.
 Only the final HTTP response's metadata is used after retries/proxy negotiation.
 
-Download checks the current attempt, then previous attempts in the same workflow
+Named S3 downloads check the current attempt, then previous attempts in the same workflow
 run. Within each attempt it also checks the old `<artifact-name>.tar.gz` key.
 As a final migration fallback it checks the original
 `<owner>/<repo>/<run-id>/<artifact-name>.tar.gz` key. Only HTTP 404 advances to the

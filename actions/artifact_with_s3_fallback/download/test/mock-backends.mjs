@@ -16,15 +16,17 @@ if (process.argv[2] === '--curl') {
     const token = url.searchParams.get('continuation-token') || '';
     const [key, next] = Object.keys(fixture.s3)
       .filter((value) => value.startsWith(prefix) && value > token).sort();
+    const timestamp = fixture.s3Timestamps?.[key] ?? '2026-11-26T00:01:00Z';
     await writeFile(output, '<ListBucketResult><EncodingType>url</EncodingType>'
       + '<IsTruncated>' + Boolean(next) + '</IsTruncated>'
-      + (key ? '<Contents><Key>' + encodeURIComponent(key) + '</Key></Contents>' : '')
+      + (key ? '<Contents><Key>' + encodeURIComponent(key) + '</Key><LastModified>'
+        + timestamp + '</LastModified></Contents>' : '')
       + (next ? '<NextContinuationToken>' + key + '</NextContinuationToken>' : '')
       + '</ListBucketResult>');
     process.stdout.write('200');
   } else {
     const key = decodeURIComponent(url.pathname).replace(/^\/artifacts\//, '');
-    const body = fixture.s3[key];
+    const body = fixture.s3Unavailable?.includes(key) ? undefined : fixture.s3[key];
     const status = body === undefined ? 404 : 200;
     const headers = args[args.indexOf('--dump-header') + 1];
     const digest = createHash('sha256').update(body ?? '').digest('hex');
