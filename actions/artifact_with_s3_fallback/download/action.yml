@@ -2,7 +2,7 @@ name: Download artifact with SeaweedFS fallback
 description: Download GitHub artifacts and restore missing results from SeaweedFS.
 inputs:
   name:
-    description: Name of the artifact to download; empty selects all matching artifacts
+    description: Name of the artifact to download. Defaults to artifact when no selector is provided.
   artifact-ids:
     description: Comma-separated GitHub artifact IDs; mutually exclusive with name
   path:
@@ -64,6 +64,7 @@ runs:
         ARTIFACT_ACTION_PATH: ${{ github.action_path }}
         NAME: ${{ inputs.name }}
         IDS: ${{ inputs.artifact-ids }}
+        PATTERN: ${{ inputs.pattern }}
         MERGE: ${{ inputs.merge-multiple }}
         SKIP_DECOMPRESS: ${{ inputs.skip-decompress }}
         DIGEST: ${{ inputs.digest-mismatch }}
@@ -86,6 +87,9 @@ runs:
           ignore|info|warn|error) ;;
           *) echo '::error::digest-mismatch must be ignore, info, warn, or error'; exit 1 ;;
         esac
+        if [[ "$NAME" != *[![:space:]]* && "$IDS" != *[![:space:]]* && "$PATTERN" != *[![:space:]]* ]]; then
+          NAME=artifact
+        fi
         if [[ "$NAME" == *[![:space:]]* ]]; then
           export_artifact_name "$NAME"
           if [[ "$IDS" == *[![:space:]]* ]]; then

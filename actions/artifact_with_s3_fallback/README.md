@@ -34,9 +34,9 @@ The download action accepts the inputs from
 
 | Download input | Behavior |
 | --- | --- |
-| `name` | Downloads one named artifact. For raw uploads use the file basename. With no name, IDs or pattern, downloads all artifacts. To select the previous default artifact explicitly, set `name: artifact`. |
+| `name` | Downloads one named artifact. For raw uploads use the file basename. When no name, IDs or pattern is supplied, downloads the artifact named `artifact` directly into `path`. |
 | `path` | Restores files to the given directory. Defaults to the workspace and supports tilde expansion. |
-| `pattern` | Matches artifact names with Minimatch. Only used when neither `name` nor `artifact-ids` is set. |
+| `pattern` | Matches artifact names with Minimatch. Only used when neither `name` nor `artifact-ids` is set. Use `'{*,.*}'` to match all artifact names, including names starting with a dot. |
 | `merge-multiple` | Defaults to `false`. Multiple matches get individual named directories with `false`, or one shared directory with `true`. A single match is restored directly into `path`. |
 | `artifact-ids` | Comma-separated GitHub artifact IDs. GitHub only because SeaweedFS objects have no GitHub IDs. |
 | `github-token`, `repository`, `run-id` | Use the token to select the GitHub source. A different repo or run is GitHub only. |
@@ -173,6 +173,10 @@ legacy `<owner>/<repo>/<run-id>/` prefix.
 Call the shared actions directly, without checking out their repository. For a
 private action repository, enable caller access under **Settings → Actions →
 General → Access**.
+
+To run the focused bulk tests, use Node.js 24 and run `npm ci` followed by
+`npm test` in the `download` directory. The tests simulate GitHub and SeaweedFS
+responses and exercise the real S3 listing and download scripts using Bash.
 
 ## S3 layout and reruns
 
