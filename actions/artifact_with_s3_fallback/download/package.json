@@ -1,0 +1,15 @@
+{
+  "name": "artifact-with-s3-fallback-download",
+  "private": true,
+  "scripts": {
+    "test": "node --experimental-test-module-mocks --test test/download-many.test.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@actions/artifact": "6.3.1",
+    "minimatch": "10.2.6",
+    "saxes": "6.0.0"
+  }
+}

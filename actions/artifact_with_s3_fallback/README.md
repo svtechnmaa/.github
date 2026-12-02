@@ -1,10 +1,12 @@
 # GitHub artifacts with SeaweedFS fallback
 
 Shared Linux composite actions in `svtechnmaa/.github/actions/artifact_with_s3_fallback`.
-The upload and download actions try `actions/upload-artifact@v7` and `actions/download-artifact@v8` respectively,
-with `continue-on-error: true`, then uses Bash/curl to transfer through S3 on
-failure. A failed fallback fails the caller step, unless that step also sets
-`continue-on-error: true`. Earlier deployment/test failures remain failures.
+The actions use GitHub's artifact service first and restore from SeaweedFS when
+needed. Named downloads, uploads, and GitHub-only downloads delegate to
+`actions/upload-artifact@v7` and `actions/download-artifact@v8`. Same-run
+pattern and all-artifact downloads with S3 credentials use the GitHub artifact
+client plus a paginated SeaweedFS listing. A failed transfer fails the caller
+step unless the caller sets `continue-on-error: true`.
 
 ## Inputs
 
@@ -27,15 +29,33 @@ Upload inputs follow [upload-artifact@v7](https://github.com/actions/upload-arti
 | `s3-region` | `us-east-1` | Unused | Signature V4 region |
 | `s3-retry-count` | `3` | Unused | Retries per S3 request after the initial attempt; nonnegative integer; `0` disables retries |
 
-Upload-specific options describe upload behavior; S3 options apply to both upload
-and download. Download restores a
-single named artifact and auto-detects its S3 format from object metadata. For a
-raw upload, download by its **file basename**, because the upload `name` was
-ignored. Download does not support fetching all artifacts, patterns of artifact
-names, artifact IDs, or another repository/run. Upload exposes GitHub's
-`artifact-id`, `artifact-url` and `artifact-digest` outputs when GitHub stores
-the artifact. Those outputs are empty on S3 fallback. Download exposes
-`download-path` for both backends.
+The download action accepts the inputs from
+[download-artifact@v8](https://github.com/actions/download-artifact/tree/v8).
+
+| Download input | Behavior |
+| --- | --- |
+| `name` | Downloads one named artifact. For raw uploads use the file basename. When no name, IDs or pattern is supplied, downloads the artifact named `artifact` directly into `path`. |
+| `path` | Restores files to the given directory. Defaults to the workspace and supports tilde expansion. |
+| `pattern` | Matches artifact names with Minimatch. Only used when neither `name` nor `artifact-ids` is set. Use `'{*,.*}'` to match all artifact names, including names starting with a dot. |
+| `merge-multiple` | Defaults to `false`. Multiple matches get individual named directories with `false`, or one shared directory with `true`. A single match is restored directly into `path`. |
+| `artifact-ids` | Comma-separated GitHub artifact IDs. GitHub only because SeaweedFS objects have no GitHub IDs. |
+| `github-token`, `repository`, `run-id` | Use the token to select the GitHub source. A different repo or run is GitHub only. |
+| `skip-decompress` | Defaults to `false`. With `true`, saves the downloaded archive unchanged. S3 archives use `.tar` or `.tar.gz`; raw files retain the original name either way. |
+| `digest-mismatch` | Defaults to `error`. Also accepts `ignore`, `info` and `warn` for both GitHub and S3 digest mismatches. Malformed S3 digest metadata always fails. |
+
+For same-run pattern or all-artifact downloads with S3 credentials, results from
+both backends are combined by name. SeaweedFS selection starts with the latest
+attempt that has the artifact. When both backends contain the same name, the
+action compares GitHub's creation time with the selected S3 object's last
+modified time. The newer copy is used. Equal timestamps prefer GitHub, with S3
+available if that GitHub transfer fails. Missing or invalid timestamps prevent
+selection, and a failed download of a newer copy does not restore an older one.
+With `merge-multiple: true`, publish order is alphabetical by artifact name.
+Both listings must succeed before any bulk download starts.
+
+Upload exposes GitHub's `artifact-id`, `artifact-url` and `artifact-digest`
+when GitHub stores the artifact. These are empty for S3 uploads. Download
+exposes the resolved destination as `download-path`.
 
 `overwrite` applies independently in each backend: a duplicate GitHub upload can
 fail and trigger S3 fallback. S3 prevents replacement only within the same attempt;
@@ -65,6 +85,18 @@ the no-overwrite guarantee. This is not a global cross-backend artifact registry
     s3-secret-key: ${{ secrets.S3_ARTIFACT_SECRET_KEY }}
 ```
 
+Download a set of artifacts into one directory:
+
+```yaml
+- uses: svtechnmaa/.github/actions/artifact_with_s3_fallback/download@<sha>
+  with:
+    pattern: trivy-scan-results-*
+    merge-multiple: true
+    path: ${{ runner.temp }}/trivy-collect
+    s3-access-key: ${{ secrets.S3_ARTIFACT_ACCESS_KEY }}
+    s3-secret-key: ${{ secrets.S3_ARTIFACT_SECRET_KEY }}
+```
+
 Raw upload example:
 
 ```yaml
@@ -83,9 +115,10 @@ the `operation` input.
 ## Runner and repository setup
 
 Use Actions Runner **2.327.1+** for the Node 24 actions. Linux runners also need
-Bash, curl 7.87.0+ with `--aws-sigv4`, GNU tar, gzip, awk, sha256sum and coreutils.
-The fallback checks the curl version before transferring. Older versions cannot
-sign this action's `--upload-file` PUTs using the supplied payload SHA-256.
+Bash, GNU tar, GNU find, gzip, awk, sha256sum and coreutils. Named S3 downloads and
+uploads require curl 7.87.0+ with `--aws-sigv4`. Pattern and all-artifact S3
+downloads require curl 8.3.0+ for SigV4 query canonicalization. The action checks
+the required version before sending an S3 request.
 Only failed GitHub uploads invoke `actions/github-script@v8` to resolve files with
 its built-in `@actions/glob`. This handles wildcard patterns, exclusions, tilde
 expansion, hidden-file filtering and the least common ancestor of search paths.
@@ -98,8 +131,10 @@ An explicitly selected visible file inside a hidden parent can also be included.
 If GitHub upload fails and the fallback resolves no files, the action fails even
 with `if-no-files-found: warn` or `ignore`, so an empty fallback cannot hide the
 original upload failure. Normal GitHub no-file handling remains unchanged.
-There is no Python, AWS CLI, npm or pip installation in the workflow. S3 file
-transfers still run in Bash with curl.
+Same-run pattern and all-artifact downloads with S3 credentials need npm on
+the runner and access to the npm registry. They install lockfile-pinned download
+dependencies into a temporary directory. Named downloads and uploads do not
+install those dependencies. S3 transfers use Bash with curl.
 
 Create organization secrets `S3_ARTIFACT_ACCESS_KEY` and
 `S3_ARTIFACT_SECRET_KEY`, granting caller repositories access. Fork PRs normally
@@ -132,11 +167,17 @@ another PUT. All PUT retries remain bounded by `s3-retry-count`. With `s3-retry-
 runs but no second PUT is sent. PUT retries cover HTTP 408, 429, 500, 502, 503,
 504, 522 and 524. The S3 credentials need `s3:GetObject` for HEAD and permission
 to distinguish a missing object (on AWS S3, `s3:ListBucket`); otherwise verification
-can fail with HTTP 403.
+can fail with HTTP 403. For pattern and all-artifact downloads, the credentials
+also need `s3:ListBucket` for both the workflow run's `attempts/` prefix and the
+legacy `<owner>/<repo>/<run-id>/` prefix.
 
 Call the shared actions directly, without checking out their repository. For a
 private action repository, enable caller access under **Settings → Actions →
 General → Access**.
+
+To run the focused bulk tests, use Node.js 24 and run `npm ci` followed by
+`npm test` in the `download` directory. The tests simulate GitHub and SeaweedFS
+responses and exercise the real S3 listing and download scripts using Bash.
 
 ## S3 layout and reruns
 
@@ -173,7 +214,7 @@ uncompressed tar file. Downloads verify SHA-256 before restoring files when the
 metadata is present; older objects without checksum metadata remain readable.
 Only the final HTTP response's metadata is used after retries/proxy negotiation.
 
-Download checks the current attempt, then previous attempts in the same workflow
+Named S3 downloads check the current attempt, then previous attempts in the same workflow
 run. Within each attempt it also checks the old `<artifact-name>.tar.gz` key.
 As a final migration fallback it checks the original
 `<owner>/<repo>/<run-id>/<artifact-name>.tar.gz` key. Only HTTP 404 advances to the

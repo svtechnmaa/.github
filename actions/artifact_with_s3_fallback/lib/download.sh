@@ -2,6 +2,7 @@
 set -euo pipefail
 
 source "${BASH_SOURCE[0]%/*}/s3.sh"
+source "${BASH_SOURCE[0]%/*}/validate.sh"
 
 readonly OBJECT_NOT_FOUND=4
 
@@ -35,8 +36,12 @@ download_archive() {
     fi
     actual_digest=$(sha256sum -- "$archive") || return 1
     if [[ "${actual_digest%% *}" != "${expected_digest,,}" ]]; then
-      echo '::error::S3 artifact SHA-256 mismatch; refusing to restore corrupted data'
-      return 1
+      case "${ARTIFACT_DIGEST_MISMATCH:-error}" in
+        ignore) ;;
+        info) echo "S3 checksum mismatch for artifact $ARTIFACT_NAME" ;;
+        warn) echo "::warning::S3 checksum mismatch for artifact $ARTIFACT_NAME" ;;
+        *) echo "::error::S3 checksum mismatch for artifact $ARTIFACT_NAME"; return 1 ;;
+      esac
     fi
   fi
   return 0
@@ -55,6 +60,9 @@ candidates+=("$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$ARTIFACT_NAME.tar.gz")
 
 found=false
 for key in "${candidates[@]}"; do
+  if [[ -n "${ARTIFACT_S3_KEY:-}" && "$key" != "$ARTIFACT_S3_KEY" ]]; then
+    continue
+  fi
   if download_archive "$key"; then
     found=true
     break
@@ -63,18 +71,26 @@ for key in "${candidates[@]}"; do
   fi
 done
 if [[ "$found" == false ]]; then
-  echo "::error::Artifact '$ARTIFACT_NAME' not found in S3 for run $GITHUB_RUN_ID (attempts $attempt through 1)."
+  if [[ -n "${ARTIFACT_S3_KEY:-}" ]]; then
+    echo "::error::Selected S3 artifact '$ARTIFACT_S3_KEY' is unavailable."
+  else
+    echo "::error::Artifact '$ARTIFACT_NAME' not found in S3 for run $GITHUB_RUN_ID (attempts $attempt through 1)."
+  fi
   exit 1
 fi
 
-# Match the native action's input trimming, workspace default and path resolution.
-ARTIFACT_PATH=${ARTIFACT_PATH#"${ARTIFACT_PATH%%[![:space:]]*}"}
-ARTIFACT_PATH=${ARTIFACT_PATH%"${ARTIFACT_PATH##*[![:space:]]}"}
-ARTIFACT_PATH=${ARTIFACT_PATH:-${GITHUB_WORKSPACE:-$PWD}}
-IFS= read -r -d '' ARTIFACT_PATH < <(realpath -msz -- "${ARTIFACT_PATH/#\~/$HOME}")
+resolve_artifact_path
+skip_decompress=${ARTIFACT_SKIP_DECOMPRESS:-false}
 if [[ "$format" == raw ]]; then
   mkdir -p -- "$ARTIFACT_PATH"
   cp -- "$archive" "$ARTIFACT_PATH/$ARTIFACT_NAME"
+elif [[ "${skip_decompress,,}" == true ]]; then
+  extension=.tar
+  if [[ "$format" == tar+gzip ]]; then
+    extension=.tar.gz
+  fi
+  mkdir -p -- "$ARTIFACT_PATH"
+  cp -- "$archive" "$ARTIFACT_PATH/$ARTIFACT_NAME$extension"
 else
   # Reject traversal paths and links before extraction into a staging directory.
   tar -tf "$archive" > "$temp_dir/members"
@@ -87,11 +103,10 @@ else
     echo '::error::Artifact archive contains unsupported links or special files'
     exit 1
   fi
-  mkdir -p "$temp_dir/extracted" "$ARTIFACT_PATH"
+  mkdir -p -- "$temp_dir/extracted"
   tar -xf "$archive" --no-same-owner --no-same-permissions -C "$temp_dir/extracted"
-  cp -a "$temp_dir/extracted/." "$ARTIFACT_PATH/"
+  copy_artifact_contents "$temp_dir/extracted" "$ARTIFACT_PATH"
 fi
 
-delimiter=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-printf 'download-path<<%s\n%s\n%s\n' "$delimiter" "$ARTIFACT_PATH" "$delimiter" >> "$GITHUB_OUTPUT"
+export_download_path
 echo "download succeeded: s3://$ARTIFACT_S3_BUCKET/$key"
