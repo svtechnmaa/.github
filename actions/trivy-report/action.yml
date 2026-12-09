@@ -42,6 +42,9 @@ outputs:
   trivy_issue_artifact:
     description: Artifact of allowed vulnerabilities expected by the issue job.
     value: ${{ steps.report.outputs.trivy_issue_artifact }}
+  trivy_issue_data_path:
+    description: Local path to issue data for steps in the same job.
+    value: ${{ steps.report.outputs.trivy_issue_data_path }}
 
 runs:
   using: composite
