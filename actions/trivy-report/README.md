@@ -7,6 +7,7 @@ Call this action once after the Trivy scan actions. It reads their collected res
 | Input | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `report_dir` | No | `$RUNNER_TEMP/trivy-collect/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT` | Directory containing collected scan folders. Set this when results were downloaded from other jobs or stored elsewhere. |
+| `track_ignored_vul` | No | `true` | Upload eligible vulnerability findings for issue tracking. |
 
 ## Outputs
 
@@ -17,6 +18,7 @@ Call this action once after the Trivy scan actions. It reads their collected res
 | `gate_failed` | `true` if a scan failed or a non-ignored finding was found. |
 | `notification_required` | `true` if findings or scan errors require an email. |
 | `notification_artifact_name` | Artifact containing `trivy-mail.html`, `trivy-mail.txt`, and `trivy-mail-details.json`. |
+| `trivy_issue_artifact` | Artifact containing vulnerability findings covered by an active exception from a successful scan. Empty when tracking is disabled or there are no eligible findings. |
 
 Vulnerabilities and misconfigurations can be allowed independently by repository policy. Allowed findings remain visible in the Summary and email but do not block the scan gate. Secrets and scan errors always block. Clean scans produce a Summary but no email artifact. Legacy output names remain available during migration.
 
@@ -46,6 +48,48 @@ target's policy, and label every finding's gate decision in the detailed Summary
 The scan gate can remain blocked by other findings even when
 some findings are allowed. The email subject includes misconfiguration
 counts as well as vulnerability and secret counts.
+
+## Vulnerability exception issues
+
+`scan-secret.yml` and the CI starter workflow use their existing scans.
+Issue tracking is enabled by default. Each issue job uses `trivy_issue_artifact`
+and requests `issues: write`. If GitHub denies the issue operation, the issue
+job logs a warning with the repository and HTTP status.
+
+The issue artifact requires a passing scan gate and an active vulnerability
+exception for the repository. In CI, the issue job also requires the
+existing `scan_bypassed` output. A skipped scan, including CI with
+`no-scan`, does not produce issue candidates.
+
+The issue and email artifact transfers use the shared
+`artifact_with_s3_fallback` actions. The workflows set
+`S3_ARTIFACT_ACCESS_KEY` and `S3_ARTIFACT_SECRET_KEY` from secrets in the
+step environment for Trivy composites and pass them directly to the issue
+artifact download action.
+Successful GitHub uploads are stored on GitHub. SeaweedFS stores uploads
+that fall back after a GitHub upload failure. Without credentials, artifact
+transfers use GitHub only.
+
+| Action input | Default | Purpose |
+| --- | --- | --- |
+| `trivy_issue_data_file` | Required | Path to the downloaded `trivy-issue-data.json`. |
+| `trivy_output_format` | `json` | The action accepts the JSON issue output prepared by `trivy-report`. |
+| `repository` | Calling repository | Destination in `owner/repo` format. |
+| `issues_token` | `GITHUB_TOKEN` | Supply a secret with Issues write access when targeting another repository. |
+
+Keep a single caller repository per issue destination. GitHub scopes
+concurrency groups to the calling repository.
+
+Each issue groups newly observed packages for one advisory. The workflow
+checks both open and closed issues using the hidden advisory and package
+markers in their bodies. Keep these markers if you edit an issue. Developers
+close issues manually after verifying the fixes.
+
+For filesystem findings with a package location in a tracked file, the issue
+workflow assigns the author and committer of the latest change to the
+reported line range, provided GitHub can assign their accounts. For findings
+without a usable repository location, including image findings, it tries
+the committer of the scanned commit.
 
 These are scan decisions, not confirmation that the build was bypassed. When a
 workflow uses `trivy-check-scan-status`, its final step appends the actual build

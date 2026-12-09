@@ -1,0 +1,108 @@
+name: File Trivy Vulnerability Issues
+description: Create issues for newly observed packages under active vulnerability exceptions.
+
+inputs:
+  trivy_issue_data_file:
+    description: Path to the JSON issue candidates prepared by trivy-report.
+    required: true
+  trivy_output_format:
+    description: Trivy output format used to prepare the artifact. Use json.
+    required: false
+    default: json
+  repository:
+    description: Issue destination in owner/repo format. Defaults to the current repository.
+    required: false
+    default: ''
+  issues_token:
+    description: Optional token with write access to the destination repository's issues.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Plan new issues from the Trivy artifact
+      id: plan
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TRIVY_ISSUE_DATA_FILE: ${{ inputs.trivy_issue_data_file }}
+        TRIVY_OUTPUT_FORMAT: ${{ inputs.trivy_output_format }}
+        ISSUE_REPOSITORY: ${{ inputs.repository || github.repository }}
+        ISSUES_TOKEN: ${{ inputs.issues_token }}
+      with:
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { planIssues } = require(path.join(process.env.ACTION_PATH, 'plan-issues.js'));
+          if (process.env.TRIVY_OUTPUT_FORMAT !== 'json') {
+            throw new Error('Trivy issue candidates require JSON output.');
+          }
+          if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(process.env.ISSUE_REPOSITORY)) {
+            throw new Error('Specify the issue repository in owner/repo format.');
+          }
+          if (process.env.ISSUE_REPOSITORY.toLowerCase() !== process.env.GITHUB_REPOSITORY.toLowerCase()
+              && !process.env.ISSUES_TOKEN) {
+            throw new Error('Set issues_token to create issues in a different repository.');
+          }
+          const [owner, repo] = process.env.ISSUE_REPOSITORY.split('/');
+          const target = { owner, repo };
+          const issues = process.env.ISSUES_TOKEN ? getOctokit(process.env.ISSUES_TOKEN) : github;
+          const findings = JSON.parse(fs.readFileSync(process.env.TRIVY_ISSUE_DATA_FILE, 'utf8'));
+          const existing = issues.paginate.iterator(issues.rest.issues.listForRepo, {
+            ...target, state: 'all', per_page: 100,
+          });
+          const optional = async (request) => {
+            try { return await request(); }
+            catch (error) { if (error.status !== 404) throw error; }
+          };
+          const plan = await planIssues(findings, existing, {
+            runUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`,
+            getCommit: (ref) => optional(async () => (await github.rest.repos.getCommit({ ...context.repo, ref })).data),
+            canAssign: (assignee) => optional(() => issues.rest.issues.checkUserCanBeAssigned({ ...target, assignee })),
+          });
+          if (plan.length === 0) {
+            await core.summary.addHeading('Trivy vulnerability issues', 2)
+              .addRaw('All reported vulnerability packages already have issues.').write();
+            return;
+          }
+          const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'trivy-issue-plan-'));
+          const file = path.join(dir, 'issues.json');
+          fs.writeFileSync(file, JSON.stringify(plan));
+          core.setOutput('file', file);
+
+    - name: Create issues using GitHub REST
+      if: steps.plan.outputs.file != ''
+      uses: actions/github-script@v9
+      env:
+        ISSUE_REPOSITORY: ${{ inputs.repository || github.repository }}
+        ISSUE_PLAN: ${{ steps.plan.outputs.file }}
+      with:
+        github-token: ${{ inputs.issues_token || github.token }}
+        script: |
+          const fs = require('node:fs');
+          const [owner, repo] = process.env.ISSUE_REPOSITORY.split('/');
+          const target = { owner, repo };
+          const plan = JSON.parse(fs.readFileSync(process.env.ISSUE_PLAN, 'utf8'));
+          const label = { ...target, name: 'trivy-exception' };
+          try {
+            try {
+              await github.rest.issues.getLabel(label);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              await github.rest.issues.createLabel({
+                ...label, color: 'D4A72C', description: 'Vulnerability covered by a Trivy exception',
+              });
+            }
+
+            core.summary.addHeading('Trivy vulnerability issues', 2);
+            for (const issue of plan) {
+              const { data } = await github.rest.issues.create({ ...target, ...issue, labels: [label.name] });
+              await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
+            }
+          } catch (error) {
+            if ([401, 403, 404, 410].includes(error.status)) {
+              core.warning(`GitHub refused the Trivy issue operation in ${owner}/${repo} (HTTP ${error.status}). Verify that the run token has issues: write and GitHub Issues is enabled.`);
+            }
+            throw error;
+          }

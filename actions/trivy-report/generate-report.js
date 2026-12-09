@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { issueFindings } = require('./issue-findings');
 
 function findMetadata(dir) {
   if (!fs.existsSync(dir)) return [];
@@ -91,6 +92,7 @@ const mailHtmlPath = path.join(mailDir, 'trivy-mail.html');
 const mailDetailsPath = path.join(mailDir, 'trivy-mail-details.json');
 const runId = env.GITHUB_RUN_ID || 'local';
 const runAttempt = env.GITHUB_RUN_ATTEMPT || '1';
+const trackIgnoredVulnerabilities = env.TRACK_IGNORED_VUL === 'true';
 const reportDir = env.REPORT_DIR || path.join(env.RUNNER_TEMP || '.', 'trivy-collect', `${runId}-${runAttempt}`);
 const runUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${env.GITHUB_REPOSITORY || ''}/actions/runs/${runId}/attempts/${runAttempt}`;
 const scans = findMetadata(reportDir).sort().map((metadataPath) => {
@@ -112,6 +114,7 @@ const scans = findMetadata(reportDir).sort().map((metadataPath) => {
   const vulnerabilities = validReport ? findings(report, 'Vulnerabilities') : [];
   const secrets = validReport ? findings(report, 'Secrets') : [];
   const misconfigurations = validReport ? findings(report, 'Misconfigurations') : [];
+  const scanOk = (meta.scan_succeeded ?? meta.scan_ok) === true && validReport;
   return {
     kind: meta.kind || 'unknown',
     target: meta.target || 'unknown',
@@ -120,7 +123,9 @@ const scans = findMetadata(reportDir).sort().map((metadataPath) => {
     allowVulnerabilities: meta.allow_vulnerabilities === true,
     allowMisconfigurations: meta.allow_misconfigurations === true,
     exceptionDetails: meta.exception_details && typeof meta.exception_details === 'object' ? meta.exception_details : {},
-    scanOk: (meta.scan_succeeded ?? meta.scan_ok) === true && validReport,
+    scanOk,
+    issueSource: trackIgnoredVulnerabilities && scanOk && meta.allow_vulnerabilities === true && vulnerabilities.length
+      ? { report, meta } : undefined,
     vulnerabilities, secrets, misconfigurations,
   };
 });
@@ -298,6 +303,25 @@ fs.writeFileSync(mailDetailsPath, JSON.stringify({
   subject: `[TRIVY][${mailStatus}] ${totals.vulnerabilities} vulns, ${totals.misconfigurations} misconfigs, ${totals.secrets} secrets — ${env.GITHUB_REPOSITORY || 'repository'}`,
   secret_count: totals.secrets,
 }, null, 2));
+if (trackIgnoredVulnerabilities && !gateFailed) {
+  try {
+    const candidates = scans.flatMap(({ issueSource }) => {
+      if (!issueSource) return [];
+      const { report, meta } = issueSource;
+      const sourceSha = meta.kind === 'filesystem' ? env.TRIVY_ISSUE_SOURCE_SHA : undefined;
+      return issueFindings(report, meta, sourceSha);
+    });
+    if (candidates.length > 0) {
+      const issueDir = fs.mkdtempSync(path.join(env.RUNNER_TEMP, 'trivy-issue-'));
+      const outputPath = path.join(issueDir, 'trivy-issue-data.json');
+      fs.writeFileSync(outputPath, JSON.stringify(candidates));
+      outputs.trivy_issue_data_path = outputPath;
+      outputs.trivy_issue_artifact = `trivy-issue-data-${runId}-${runAttempt}-${env.GITHUB_JOB || 'job'}`;
+    }
+  } catch {
+    console.warn('::warning::Could not prepare the Trivy issue artifact.');
+  }
+}
 for (const [key, value] of Object.entries(outputs)) fs.appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
 return outputs;
 }

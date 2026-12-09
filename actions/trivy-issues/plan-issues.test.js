@@ -1,0 +1,44 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { planIssues } = require('./plan-issues');
+
+test('groups new packages and preserves existing issues, including closed ones', async () => {
+  const issues = [];
+  const blamedCommit = 'a'.repeat(40);
+  const scannedCommit = 'b'.repeat(40);
+  const mergedCommit = 'c'.repeat(40);
+  const options = {
+    runUrl: 'https://github.com/example/repo/actions/runs/1',
+    blame: (sha) => {
+      assert.equal(sha, mergedCommit);
+      return blamedCommit;
+    },
+    getCommit: async (sha) => {
+      if (sha === blamedCommit) return { author: { login: 'LastEditor' }, committer: { login: 'Integrator' } };
+      assert.equal(sha, scannedCommit);
+      return { committer: { login: 'Integrator' } };
+    },
+    canAssign: async (login) => ['lasteditor', 'integrator'].includes(login),
+  };
+  const finding = (name, locations = []) => ({
+    name, advisory: 'CVE-2026-12345', packageKey: `npm/${name}`, commit: scannedCommit, locations,
+  });
+  const located = { ...finding('A', [{ file: 'lock.json', start: 5, end: 5 }]), sourceCommit: mergedCommit };
+  const plan = (...findings) => planIssues(findings, [{ data: issues }], options);
+  const initial = await plan(located, finding('B'), finding('C'));
+  assert.equal(initial.length, 1);
+  assert.deepEqual(initial[0].assignees, ['lasteditor', 'integrator']);
+  assert.equal((initial[0].body.match(/<!-- trivy-package:/g) || []).length, 3);
+  assert.doesNotMatch(initial[0].body, /Exception through/);
+
+  issues.push({ ...initial[0], number: 1, state: 'closed' });
+  assert.deepEqual(await plan(finding('C')), []);
+
+  const next = await plan(finding('C'), finding('D'));
+  assert.equal(next.length, 1);
+  assert.equal((next[0].body.match(/<!-- trivy-package:/g) || []).length, 1);
+  assert.match(next[0].body, /Previously tracked packages for this advisory: #1\./);
+  assert.deepEqual(next[0].assignees, ['integrator']);
+  issues.push({ ...next[0], number: 2 });
+  assert.deepEqual(await plan(finding('D')), []);
+});
