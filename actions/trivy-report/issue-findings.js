@@ -24,6 +24,7 @@ function issueFindings(report, meta, sourceCommit) {
       return [{
         advisory, name, packageKey, target, locations, commit: meta.commit_id,
         ...(locations.length && sourceCommit ? { sourceCommit } : {}),
+        scanType: meta.kind,
         severity: finding.Severity,
         installed: finding.InstalledVersion,
         fixed: finding.FixedVersion,

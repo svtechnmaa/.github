@@ -4,6 +4,11 @@ const path = require('node:path');
 
 const advisoryPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const scanTypeLabels = new Map([
+  ['dockerfile', 'Dockerfile'],
+  ['image', 'Container image'],
+  ['filesystem', 'Filesystem (fs)'],
+]);
 
 function blameCommit(commit, { file, start, end }) {
   if (!/^[a-f0-9]{40}$/i.test(commit) || typeof file !== 'string' || !file
@@ -94,7 +99,8 @@ async function planIssues(findings, pages, {
 
       for (const location of finding.locations?.length ? finding.locations : [undefined]) {
         const target = location ? `${location.file}:${location.start}` : finding.target;
-        rows.add(`| ${[finding.name, finding.severity, target, finding.installed, finding.fixed]
+        const scanType = scanTypeLabels.get(finding.scanType) || finding.scanType;
+        rows.add(`| ${[finding.name, finding.severity, scanType, target, finding.installed, finding.fixed]
           .map(markdownCell).join(' | ')} |`);
       }
     }
@@ -112,8 +118,8 @@ async function planIssues(findings, pages, {
       `Trivy reported these packages under an active vulnerability exception on the [workflow run](${runUrl}).`, '',
       `**Exception reason** — ${markdownCell(fresh[0].reason)}`, '',
       ...(previous.length ? [`Previously tracked packages for this advisory: ${previous.map((number) => `#${number}`).join(', ')}.`, ''] : []),
-      '| Package | Severity | Target | Installed | Fixed in |',
-      '| --- | --- | --- | --- | --- |',
+      '| Package | Severity | Scan type | Target | Installed | Fixed in |',
+      '| --- | --- | --- | --- | --- | --- |',
       ...rows, '',
       ...(assignees.length > 10 ? ['GitHub limits this issue to 10 assignees. See the workflow run for scan details.', ''] : []),
       'Close this issue after verifying the affected packages have been fixed.',

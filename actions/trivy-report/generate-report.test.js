@@ -81,6 +81,7 @@ test('exports only successful scans with active vulnerability exceptions for iss
   assert.equal(data.issueCandidates.length, 1);
   assert.equal(data.issueCandidates[0].expires, undefined);
   assert.equal(data.issueCandidates[0].packageKey, 'npm/pkg');
+  assert.equal(data.issueCandidates[0].scanType, 'filesystem');
   assert.equal(data.issueCandidates[0].commit, meta.commit_id);
   assert.equal(data.issueCandidates[0].sourceCommit, scannedCommit);
   assert.deepEqual(data.issueCandidates[0].locations, [{ file: 'package-lock.json', start: 4, end: 6 }]);

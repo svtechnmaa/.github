@@ -23,12 +23,24 @@ test('groups new packages and preserves existing issues, including closed ones',
   const finding = (name, locations = []) => ({
     name, advisory: 'CVE-2026-12345', packageKey: `npm/${name}`, commit: scannedCommit, locations,
   });
-  const located = { ...finding('A', [{ file: 'lock.json', start: 5, end: 5 }]), sourceCommit: mergedCommit };
+  const located = {
+    ...finding('A', [{ file: 'lock.json', start: 5, end: 5 }]),
+    sourceCommit: mergedCommit,
+    scanType: 'filesystem',
+  };
   const plan = (...findings) => planIssues(findings, [{ data: issues }], options);
-  const initial = await plan(located, finding('B'), finding('C'));
+  const initial = await plan(
+    located,
+    { ...finding('B'), scanType: 'image' },
+    { ...finding('B'), scanType: 'dockerfile' },
+    finding('C'),
+  );
   assert.equal(initial.length, 1);
   assert.deepEqual(initial[0].assignees, ['lasteditor', 'integrator']);
   assert.equal((initial[0].body.match(/<!-- trivy-package:/g) || []).length, 3);
+  assert.match(initial[0].body, /Filesystem \(fs\) \| lock\.json:5/);
+  assert.match(initial[0].body, /\| B \| — \| Container image \|/);
+  assert.match(initial[0].body, /\| B \| — \| Dockerfile \|/);
   assert.doesNotMatch(initial[0].body, /Exception through/);
 
   issues.push({ ...initial[0], number: 1, state: 'closed' });
