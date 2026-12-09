@@ -78,6 +78,7 @@ transfers use GitHub only.
 | `repository` | Calling repository | Destination in `owner/repo` format. |
 | `issues_token` | `GITHUB_TOKEN` | Supply a secret with Issues write access when targeting another repository. |
 | `comment_on_pr` | `true` | Post one comment on the current pull request with newly opened issues and closed issues still detected. |
+| `write_job_summary` | `true` | Include issue results in the Job Summary. Use `false` to keep issue results in the log. |
 
 Keep a single caller repository per issue destination. GitHub scopes
 concurrency groups to the calling repository.

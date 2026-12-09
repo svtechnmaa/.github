@@ -21,6 +21,10 @@ inputs:
     description: Comment on the current pull request with new issue links and warnings for closed issues still detected.
     required: false
     default: 'true'
+  write_job_summary:
+    description: Include issue results in the GitHub Actions job summary.
+    required: false
+    default: 'true'
 
 runs:
   using: composite
@@ -34,6 +38,7 @@ runs:
         TRIVY_OUTPUT_FORMAT: ${{ inputs.trivy_output_format }}
         ISSUE_REPOSITORY: ${{ inputs.repository || github.repository }}
         ISSUES_TOKEN: ${{ inputs.issues_token }}
+        WRITE_JOB_SUMMARY: ${{ inputs.write_job_summary }}
       with:
         script: |
           const fs = require('node:fs');
@@ -67,13 +72,20 @@ runs:
           });
           if (stillDetected.length > 0) {
             core.setOutput('still_detected', JSON.stringify(stillDetected));
-            await core.summary.addHeading('Still detected', 2)
-              .addRaw('Trivy still detects these vulnerabilities. Review the closed issues and reopen them if needed.')
-              .addEOL().addEOL().addRaw(stillDetected.map(({ line }) => line).join('\n')).addEOL().write();
+            const lines = stillDetected.map(({ line }) => line).join('\n');
+            core.info(`Still detected\n${lines}`);
+            if (process.env.WRITE_JOB_SUMMARY === 'true') {
+              await core.summary.addHeading('Still detected', 2)
+                .addRaw('Trivy still detects these vulnerabilities. Review the closed issues and reopen them if needed.')
+                .addEOL().addEOL().addRaw(lines).addEOL().write();
+            }
           }
           if (newIssues.length === 0) {
-            await core.summary.addHeading('Trivy vulnerability issues', 2)
-              .addRaw('All reported vulnerability packages already have issues.').write();
+            const message = 'All reported vulnerability packages already have issues.';
+            core.info(message);
+            if (process.env.WRITE_JOB_SUMMARY === 'true') {
+              await core.summary.addHeading('Trivy vulnerability issues', 2).addRaw(message).write();
+            }
             return;
           }
           const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'trivy-issue-plan-'));
@@ -88,6 +100,7 @@ runs:
       env:
         ISSUE_REPOSITORY: ${{ inputs.repository || github.repository }}
         ISSUE_PLAN: ${{ steps.plan.outputs.file }}
+        WRITE_JOB_SUMMARY: ${{ inputs.write_job_summary }}
       with:
         github-token: ${{ inputs.issues_token || github.token }}
         script: |
@@ -107,12 +120,14 @@ runs:
               });
             }
 
-            core.summary.addHeading('Trivy vulnerability issues', 2);
+            if (process.env.WRITE_JOB_SUMMARY === 'true') core.summary.addHeading('Trivy vulnerability issues', 2);
             for (const issue of plan) {
               const { data } = await github.rest.issues.create({ ...target, ...issue, labels: [label.name] });
               created.push({ number: data.number, url: data.html_url });
               core.info(`Created Trivy issue #${data.number} - ${data.html_url}`);
-              await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
+              if (process.env.WRITE_JOB_SUMMARY === 'true') {
+                await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
+              }
             }
           } catch (error) {
             if ([401, 403, 404, 410].includes(error.status)) {
@@ -168,5 +183,5 @@ runs:
             });
           } catch (error) {
             const status = error.status ? ` (HTTP ${error.status})` : '';
-            core.warning(`Could not post Trivy results on PR #${number}${status}. Check the token's comment permissions. The results are in the job summary.`);
+            core.warning(`Could not post Trivy results on PR #${number}${status}. Check the token's comment permissions. The results are in the job log.`);
           }
