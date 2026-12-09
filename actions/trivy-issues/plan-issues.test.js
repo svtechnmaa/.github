@@ -58,8 +58,12 @@ test('groups new packages and preserves existing issues, including closed ones',
   assert.equal((next[0].body.match(/<!-- trivy-package:/g) || []).length, 1);
   assert.match(next[0].body, /Previously tracked packages for this advisory: #1\./);
   assert.deepEqual(next[0].assignees, ['integrator']);
-  issues.push({ ...next[0], number: 2, state: 'open' });
-  assert.deepEqual(await plan(finding('D')), { newIssues: [], stillDetected: [] });
-  issues.push({ ...closedIssue, number: 3, state: 'open' });
-  assert.deepEqual(await plan(finding('C')), { newIssues: [], stillDetected: [] });
+  issues.push({ ...next[0], number: 2, state: 'open', html_url: 'https://github.com/example/repo/issues/2' });
+  assert.deepEqual(await plan(finding('D'), finding('D')), {
+    newIssues: [], stillDetected: [], existingIssues: [{ number: 2, url: issues[1].html_url }],
+  });
+  issues.push({ ...closedIssue, number: 3, state: 'open', html_url: 'https://github.com/example/repo/issues/3' });
+  assert.deepEqual(await plan(finding('C')), {
+    newIssues: [], stillDetected: [], existingIssues: [{ number: 3, url: issues[2].html_url }],
+  });
 });

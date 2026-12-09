@@ -55,7 +55,7 @@ counts as well as vulnerability and secret counts.
 Issue tracking is enabled by default. Each issue job uses `trivy_issue_artifact`
 and requests `issues: write`. If GitHub denies the issue operation, the issue
 job logs a warning with the repository and HTTP status.
-Each new issue URL is printed in the job log.
+New issue URLs and links to matching existing issues are printed in the job log.
 
 The issue artifact requires a passing scan gate and an active vulnerability
 exception for the repository. In CI, the issue job also requires the
@@ -92,7 +92,8 @@ When the latest report still shows a package tracked by a closed issue, the
 job summary lists it under **Still detected** with a link to the closed issue.
 On pull request runs, the comment includes new issue links and warnings not
 already posted on that pull request. The comment uses the calling
-repository's `GITHUB_TOKEN` and its existing `issues: write` permission.
+repository's `GITHUB_TOKEN`. Grant `pull-requests: write` on the issue job if
+GitHub refuses access to pull request comments.
 The action logs a warning if GitHub refuses the comment.
 
 For filesystem findings with a package location in a tracked file, the issue

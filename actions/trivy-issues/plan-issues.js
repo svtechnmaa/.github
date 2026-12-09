@@ -57,7 +57,7 @@ async function planIssues(findings, pages, {
     if (!groups.has(advisory)) groups.set(advisory, []);
     groups.get(advisory).push({ ...finding, fingerprint });
   }
-  const plan = { newIssues: [], stillDetected: [] };
+  const plan = { newIssues: [], stillDetected: [], existingIssues: [] };
   if (groups.size === 0) return plan;
 
   const tracked = new Map();
@@ -80,9 +80,11 @@ async function planIssues(findings, pages, {
 
   const commits = new Map();
   const assignable = new Map();
+  const existingIssues = new Map();
   for (const [advisory, group] of groups) {
     for (const [fingerprint, finding] of new Map(group.map((finding) => [finding.fingerprint, finding]))) {
       const issue = tracked.get(fingerprint);
+      if (issue?.state === 'open') existingIssues.set(issue.number, { number: issue.number, url: issue.html_url });
       if (issue?.state !== 'closed') continue;
       plan.stillDetected.push({
         marker: `<!-- trivy-still-detected:${issue.number}:${fingerprint} -->`,
@@ -138,6 +140,7 @@ async function planIssues(findings, pages, {
 
     plan.newIssues.push({ title: `[Trivy exception] ${advisory}`, body, assignees: assignees.slice(0, 10) });
   }
+  plan.existingIssues = [...existingIssues.values()];
   return plan;
 }
 

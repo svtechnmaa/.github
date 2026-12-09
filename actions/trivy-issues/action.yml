@@ -65,11 +65,14 @@ runs:
             try { return await request(); }
             catch (error) { if (error.status !== 404) throw error; }
           };
-          const { newIssues, stillDetected } = await planIssues(findings, existing, {
+          const { newIssues, stillDetected, existingIssues } = await planIssues(findings, existing, {
             runUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`,
             getCommit: (ref) => optional(async () => (await github.rest.repos.getCommit({ ...context.repo, ref })).data),
             canAssign: (assignee) => optional(() => issues.rest.issues.checkUserCanBeAssigned({ ...target, assignee })),
           });
+          for (const issue of existingIssues) {
+            core.info(`Existing Trivy issue #${issue.number} - ${issue.url}`);
+          }
           if (stillDetected.length > 0) {
             core.setOutput('still_detected', JSON.stringify(stillDetected));
             const lines = stillDetected.map(({ line }) => line).join('\n');
@@ -151,6 +154,7 @@ runs:
           const issues = JSON.parse(process.env.TRIVY_CREATED_ISSUES || '[]');
           const warnings = JSON.parse(process.env.TRIVY_STILL_DETECTED || '[]');
           const pull = { ...context.repo, issue_number: number };
+          let operation = 'read existing PR comments';
           try {
             const sections = [];
             if (issues.length > 0) {
@@ -177,11 +181,14 @@ runs:
               }
             }
             if (sections.length === 0) return;
+            operation = 'post the PR comment';
             await github.rest.issues.createComment({
               ...pull,
               body: sections.join('\n\n'),
             });
           } catch (error) {
             const status = error.status ? ` (HTTP ${error.status})` : '';
-            core.warning(`Could not post Trivy results on PR #${number}${status}. Check the token's comment permissions. The results are in the job log.`);
+            const message = error.response?.data?.message;
+            const detail = typeof message === 'string' ? ` ${message}` : '';
+            core.warning(`Could not ${operation} for Trivy on PR #${number}${status}.${detail} Check pull-requests: write on the job. Issue links are in the job log.`);
           }
