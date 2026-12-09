@@ -111,6 +111,7 @@ runs:
             for (const issue of plan) {
               const { data } = await github.rest.issues.create({ ...target, ...issue, labels: [label.name] });
               created.push({ number: data.number, url: data.html_url });
+              core.info(`Created Trivy issue #${data.number} - ${data.html_url}`);
               await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
             }
           } catch (error) {

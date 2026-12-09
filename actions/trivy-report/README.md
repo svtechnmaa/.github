@@ -19,7 +19,6 @@ Call this action once after the Trivy scan actions. It reads their collected res
 | `notification_required` | `true` if findings or scan errors require an email. |
 | `notification_artifact_name` | Artifact containing `trivy-mail.html`, `trivy-mail.txt`, and `trivy-mail-details.json`. |
 | `trivy_issue_artifact` | Artifact containing vulnerability findings covered by an active exception from a successful scan. Empty when tracking is disabled or there are no eligible findings. |
-| `trivy_issue_data_path` | Local path to the issue JSON for steps in the same job. |
 
 Vulnerabilities and misconfigurations can be allowed independently by repository policy. Allowed findings remain visible in the Summary and email but do not block the scan gate. Secrets and scan errors always block. Clean scans produce a Summary but no email artifact. Legacy output names remain available during migration.
 
@@ -56,6 +55,7 @@ counts as well as vulnerability and secret counts.
 Issue tracking is enabled by default. Each issue job uses `trivy_issue_artifact`
 and requests `issues: write`. If GitHub denies the issue operation, the issue
 job logs a warning with the repository and HTTP status.
+Each new issue URL is printed in the job log.
 
 The issue artifact requires a passing scan gate and an active vulnerability
 exception for the repository. In CI, the issue job also requires the
