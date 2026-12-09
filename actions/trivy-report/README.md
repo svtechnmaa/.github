@@ -76,6 +76,7 @@ transfers use GitHub only.
 | `trivy_output_format` | `json` | The action accepts the JSON issue output prepared by `trivy-report`. |
 | `repository` | Calling repository | Destination in `owner/repo` format. |
 | `issues_token` | `GITHUB_TOKEN` | Supply a secret with Issues write access when targeting another repository. |
+| `comment_on_pr` | `true` | Post one comment on the current pull request with links to issues opened in this run. |
 
 Keep a single caller repository per issue destination. GitHub scopes
 concurrency groups to the calling repository.
@@ -84,6 +85,10 @@ Each issue groups newly observed packages for one advisory. The workflow
 checks both open and closed issues using the hidden advisory and package
 markers in their bodies. Keep these markers if you edit an issue. Developers
 close issues manually after verifying the fixes.
+
+The comment uses the calling repository's `GITHUB_TOKEN` and its existing
+`issues: write` permission. It is posted only on pull request runs that open
+new issues. The action logs a warning if GitHub refuses the comment.
 
 For filesystem findings with a package location in a tracked file, the issue
 workflow assigns the author and committer of the latest change to the

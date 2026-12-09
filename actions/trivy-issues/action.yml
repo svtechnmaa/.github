@@ -17,6 +17,10 @@ inputs:
     description: Optional token with write access to the destination repository's issues.
     required: false
     default: ''
+  comment_on_pr:
+    description: Comment on the current pull request with links to newly created issues.
+    required: false
+    default: 'true'
 
 runs:
   using: composite
@@ -72,6 +76,7 @@ runs:
           core.setOutput('file', file);
 
     - name: Create issues using GitHub REST
+      id: create
       if: steps.plan.outputs.file != ''
       uses: actions/github-script@v9
       env:
@@ -85,6 +90,7 @@ runs:
           const target = { owner, repo };
           const plan = JSON.parse(fs.readFileSync(process.env.ISSUE_PLAN, 'utf8'));
           const label = { ...target, name: 'trivy-exception' };
+          const created = [];
           try {
             try {
               await github.rest.issues.getLabel(label);
@@ -98,6 +104,7 @@ runs:
             core.summary.addHeading('Trivy vulnerability issues', 2);
             for (const issue of plan) {
               const { data } = await github.rest.issues.create({ ...target, ...issue, labels: [label.name] });
+              created.push({ number: data.number, url: data.html_url });
               await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
             }
           } catch (error) {
@@ -105,4 +112,27 @@ runs:
               core.warning(`GitHub refused the Trivy issue operation in ${owner}/${repo} (HTTP ${error.status}). Verify that the run token has issues: write and GitHub Issues is enabled.`);
             }
             throw error;
+          } finally {
+            if (created.length > 0) core.setOutput('issues', JSON.stringify(created));
+          }
+
+    - name: Link new Trivy issues on the pull request
+      if: ${{ !cancelled() && inputs.comment_on_pr == 'true' && github.event_name == 'pull_request' && steps.create.outputs.issues != '' }}
+      uses: actions/github-script@v9
+      env:
+        TRIVY_CREATED_ISSUES: ${{ steps.create.outputs.issues }}
+      with:
+        script: |
+          const number = context.payload.pull_request.number;
+          const issues = JSON.parse(process.env.TRIVY_CREATED_ISSUES);
+          const links = issues.map((issue) => `- [Issue #${issue.number}](${issue.url})`);
+          try {
+            await github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: number,
+              body: ['Trivy opened the following issues for vulnerabilities covered by a repository exception.', '', ...links].join('\n'),
+            });
+          } catch (error) {
+            const status = error.status ? ` (HTTP ${error.status})` : '';
+            core.warning(`Could not post Trivy issue links on PR #${number}${status}. Check the token's comment permissions. The issue links are in the job summary.`);
           }
