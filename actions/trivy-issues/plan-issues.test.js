@@ -29,13 +29,14 @@ test('groups new packages and preserves existing issues, including closed ones',
     scanType: 'filesystem',
   };
   const plan = (...findings) => planIssues(findings, [{ data: issues }], options);
-  const initial = await plan(
+  const { newIssues: initial, stillDetected: initialWarnings } = await plan(
     located,
     { ...finding('B'), scanType: 'image' },
     { ...finding('B'), scanType: 'dockerfile' },
     finding('C'),
   );
   assert.equal(initial.length, 1);
+  assert.deepEqual(initialWarnings, []);
   assert.deepEqual(initial[0].assignees, ['lasteditor', 'integrator']);
   assert.equal((initial[0].body.match(/<!-- trivy-package:/g) || []).length, 3);
   assert.match(initial[0].body, /Filesystem \(fs\) \| lock\.json:5/);
@@ -43,14 +44,22 @@ test('groups new packages and preserves existing issues, including closed ones',
   assert.match(initial[0].body, /\| B \| — \| Dockerfile \|/);
   assert.doesNotMatch(initial[0].body, /Exception through/);
 
-  issues.push({ ...initial[0], number: 1, state: 'closed' });
-  assert.deepEqual(await plan(finding('C')), []);
+  const closedIssue = { ...initial[0], number: 1, state: 'closed', html_url: 'https://github.com/example/repo/issues/1' };
+  issues.push(closedIssue);
+  const repeated = await plan(finding('C'), { ...finding('C'), scanType: 'image' });
+  assert.deepEqual(repeated.newIssues, []);
+  assert.equal(repeated.stillDetected.length, 1);
+  assert.match(repeated.stillDetected[0].line, /CVE-2026-12345 in C.*closed issue #1/);
+  assert.match(repeated.stillDetected[0].line, /https:\/\/github\.com\/example\/repo\/issues\/1/);
 
-  const next = await plan(finding('C'), finding('D'));
+  const { newIssues: next, stillDetected } = await plan(finding('C'), finding('D'));
+  assert.deepEqual(stillDetected, repeated.stillDetected);
   assert.equal(next.length, 1);
   assert.equal((next[0].body.match(/<!-- trivy-package:/g) || []).length, 1);
   assert.match(next[0].body, /Previously tracked packages for this advisory: #1\./);
   assert.deepEqual(next[0].assignees, ['integrator']);
-  issues.push({ ...next[0], number: 2 });
-  assert.deepEqual(await plan(finding('D')), []);
+  issues.push({ ...next[0], number: 2, state: 'open' });
+  assert.deepEqual(await plan(finding('D')), { newIssues: [], stillDetected: [] });
+  issues.push({ ...closedIssue, number: 3, state: 'open' });
+  assert.deepEqual(await plan(finding('C')), { newIssues: [], stillDetected: [] });
 });

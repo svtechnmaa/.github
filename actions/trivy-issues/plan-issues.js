@@ -57,15 +57,19 @@ async function planIssues(findings, pages, {
     if (!groups.has(advisory)) groups.set(advisory, []);
     groups.get(advisory).push({ ...finding, fingerprint });
   }
-  if (groups.size === 0) return [];
+  const plan = { newIssues: [], stillDetected: [] };
+  if (groups.size === 0) return plan;
 
-  const seen = new Set();
+  const tracked = new Map();
   const related = new Map();
   for await (const { data: issues } of pages) {
     for (const issue of issues) {
       if (issue.pull_request) continue;
       const body = issue.body || '';
-      for (const [, fingerprint] of body.matchAll(/^<!-- trivy-package:([a-f0-9]{64}) -->\r?$/gm)) seen.add(fingerprint);
+      for (const [, fingerprint] of body.matchAll(/^<!-- trivy-package:([a-f0-9]{64}) -->\r?$/gm)) {
+        const previous = tracked.get(fingerprint);
+        if (!previous || (previous.state === 'closed' && issue.state === 'open')) tracked.set(fingerprint, issue);
+      }
       const [, advisory] = body.match(/^<!-- trivy-advisory:([A-Z0-9_.-]+) -->\r?$/m) || [];
       if (advisory) {
         if (!related.has(advisory)) related.set(advisory, []);
@@ -74,11 +78,18 @@ async function planIssues(findings, pages, {
     }
   }
 
-  const plan = [];
   const commits = new Map();
   const assignable = new Map();
   for (const [advisory, group] of groups) {
-    const fresh = group.filter(({ fingerprint }) => !seen.has(fingerprint));
+    for (const [fingerprint, finding] of new Map(group.map((finding) => [finding.fingerprint, finding]))) {
+      const issue = tracked.get(fingerprint);
+      if (issue?.state !== 'closed') continue;
+      plan.stillDetected.push({
+        marker: `<!-- trivy-still-detected:${issue.number}:${fingerprint} -->`,
+        line: `- ${advisory} in ${markdownCell(finding.name)} — [closed issue #${issue.number}](${issue.html_url})`,
+      });
+    }
+    const fresh = group.filter(({ fingerprint }) => !tracked.has(fingerprint));
     if (fresh.length === 0) continue;
 
     const logins = new Set();
@@ -125,7 +136,7 @@ async function planIssues(findings, pages, {
       'Close this issue after verifying the affected packages have been fixed.',
     ].join('\n');
 
-    plan.push({ title: `[Trivy exception] ${advisory}`, body, assignees: assignees.slice(0, 10) });
+    plan.newIssues.push({ title: `[Trivy exception] ${advisory}`, body, assignees: assignees.slice(0, 10) });
   }
   return plan;
 }
