@@ -112,21 +112,29 @@ runs:
           const [owner, repo] = process.env.ISSUE_REPOSITORY.split('/');
           const target = { owner, repo };
           const plan = JSON.parse(fs.readFileSync(process.env.ISSUE_PLAN, 'utf8'));
-          const label = { ...target, name: 'trivy-exception' };
-          const created = [];
-          try {
+          const exceptionLabel = {
+            name: 'trivy-exception', color: 'D4A72C', description: 'Vulnerability covered by a Trivy exception',
+          };
+          const knownLabels = new Set();
+          const ensureLabel = async (label) => {
+            if (knownLabels.has(label.name)) return;
             try {
-              await github.rest.issues.getLabel(label);
+              await github.rest.issues.getLabel({ ...target, name: label.name });
             } catch (error) {
               if (error.status !== 404) throw error;
-              await github.rest.issues.createLabel({
-                ...label, color: 'D4A72C', description: 'Vulnerability covered by a Trivy exception',
-              });
+              await github.rest.issues.createLabel({ ...target, ...label });
             }
+            knownLabels.add(label.name);
+          };
+          const created = [];
+          try {
+            await ensureLabel(exceptionLabel);
 
             if (process.env.WRITE_JOB_SUMMARY === 'true') core.summary.addHeading('Trivy vulnerability issues', 2);
-            for (const { commentRows, ...issue } of plan) {
-              const { data } = await github.rest.issues.create({ ...target, ...issue, labels: [label.name] });
+            for (const { commentRows, severityLabel, ...issue } of plan) {
+              await ensureLabel(severityLabel);
+              const labels = [exceptionLabel.name, severityLabel.name];
+              const { data } = await github.rest.issues.create({ ...target, ...issue, labels });
               created.push({ number: data.number, url: data.html_url, commentRows });
               core.info(`Created Trivy issue #${data.number} - ${data.html_url}`);
               if (process.env.WRITE_JOB_SUMMARY === 'true') {
@@ -158,8 +166,8 @@ runs:
           const warnings = JSON.parse(process.env.TRIVY_STILL_DETECTED || '[]');
           const pull = { ...context.repo, issue_number: number };
           const issueTable = (entries) => [
-            '| Issue | CVE / advisory | Severity | Package |',
-            '| --- | --- | --- | --- |',
+            '| Issue | CVE / advisory | Severity | Package | Scan type |',
+            '| --- | --- | --- | --- | --- |',
             ...entries.flatMap(({ number, url, commentRows }) =>
               commentRows.map((row) => `| [#${number}](${url}) | ${row} |`)),
           ].join('\n');

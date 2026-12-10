@@ -9,6 +9,13 @@ const scanTypeLabels = new Map([
   ['image', 'Container image'],
   ['filesystem', 'Filesystem (fs)'],
 ]);
+const severityColors = [
+  ['critical', 'B60205'],
+  ['high', 'D93F0B'],
+  ['medium', 'FBCA04'],
+  ['low', '0E8A16'],
+  ['unknown', 'BFD4F2'],
+];
 
 function blameCommit(commit, { file, start, end }) {
   if (!/^[a-f0-9]{40}$/i.test(commit) || typeof file !== 'string' || !file
@@ -45,8 +52,12 @@ function markdownCell(value) {
     .replace(/[\\|`*_\[\]]/g, '\\$&');
 }
 
+function scanTypeLabel(scanType) {
+  return scanTypeLabels.get(scanType) || scanType;
+}
+
 function commentRow(advisory, finding) {
-  return [advisory, finding.severity, finding.name].map(markdownCell).join(' | ');
+  return [advisory, finding.severity, finding.name, scanTypeLabel(finding.scanType)].map(markdownCell).join(' | ');
 }
 
 async function planIssues(findings, pages, {
@@ -96,11 +107,15 @@ async function planIssues(findings, pages, {
         }
         existingIssues.get(issue.number).commentRows.add(commentRow(advisory, finding));
       }
-      if (issue?.state === 'closed' && !closedWarnings.has(fingerprint)) {
-        closedWarnings.set(fingerprint, {
-          marker: `<!-- trivy-still-detected:${issue.number}:${fingerprint} -->`,
-          line: `- ${advisory} in ${markdownCell(finding.name)} (${markdownCell(finding.severity)}) — [closed issue #${issue.number}](${issue.html_url})`,
-        });
+      if (issue?.state === 'closed') {
+        if (!closedWarnings.has(fingerprint)) {
+          closedWarnings.set(fingerprint, {
+            marker: `<!-- trivy-still-detected:${issue.number}:${fingerprint} -->`,
+            line: `- ${advisory} in ${markdownCell(finding.name)} (${markdownCell(finding.severity)}) — [closed issue #${issue.number}](${issue.html_url})`,
+            scanTypes: new Set(),
+          });
+        }
+        if (finding.scanType) closedWarnings.get(fingerprint).scanTypes.add(scanTypeLabel(finding.scanType));
       }
     }
     const fresh = group.filter(({ fingerprint }) => !tracked.has(fingerprint));
@@ -124,7 +139,7 @@ async function planIssues(findings, pages, {
 
       for (const location of finding.locations?.length ? finding.locations : [undefined]) {
         const target = location ? `${location.file}:${location.start}` : finding.target;
-        const scanType = scanTypeLabels.get(finding.scanType) || finding.scanType;
+        const scanType = scanTypeLabel(finding.scanType);
         rows.add(`| ${[finding.name, finding.severity, scanType, target, finding.installed, finding.fixed]
           .map(markdownCell).join(' | ')} |`);
       }
@@ -150,15 +165,21 @@ async function planIssues(findings, pages, {
       'Close this issue after verifying the affected packages have been fixed.',
     ].join('\n');
 
+    const severities = new Set(fresh.map(({ severity }) => String(severity || '').toLowerCase()));
+    const [severity, color] = severityColors.find(([level]) => severities.has(level)) || severityColors.at(-1);
     plan.newIssues.push({
       title: `[Trivy exception] ${advisory}`,
       body,
       assignees: assignees.slice(0, 10),
+      severityLabel: { name: `severity: ${severity}`, color, description: `Highest Trivy severity for this issue is ${severity}` },
       commentRows: [...new Set(fresh.map((finding) => commentRow(advisory, finding)))],
     });
   }
   plan.existingIssues = [...existingIssues.values()].map((issue) => ({ ...issue, commentRows: [...issue.commentRows] }));
-  plan.stillDetected = [...closedWarnings.values()];
+  plan.stillDetected = [...closedWarnings.values()].map(({ marker, line, scanTypes }) => ({
+    marker,
+    line: scanTypes.size ? `${line} — ${[...scanTypes].map(markdownCell).join(', ')}` : line,
+  }));
   return plan;
 }
 
