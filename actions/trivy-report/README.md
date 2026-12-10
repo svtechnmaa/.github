@@ -77,7 +77,7 @@ transfers use GitHub only.
 | `trivy_output_format` | `json` | The action accepts the JSON issue output prepared by `trivy-report`. |
 | `repository` | Calling repository | Destination in `owner/repo` format. |
 | `issues_token` | `GITHUB_TOKEN` | Supply a secret with Issues write access when targeting another repository. |
-| `comment_on_pr` | `true` | Post one comment on the current pull request with newly opened issues and closed issues still detected. |
+| `comment_on_pr` | `true` | Post a comment with Trivy issue links and warnings that have not been posted on the current pull request. |
 | `write_job_summary` | `true` | Include issue results in the Job Summary. Use `false` to keep issue results in the log. |
 
 Keep a single caller repository per issue destination. GitHub scopes
@@ -90,8 +90,9 @@ close issues manually after verifying the fixes.
 
 When the latest report still shows a package tracked by a closed issue, the
 job summary lists it under **Still detected** with a link to the closed issue.
-On pull request runs, the comment includes new issue links and warnings not
-already posted on that pull request. The comment uses the calling
+On pull request runs, the comment includes newly opened issues, matching
+open issues not yet linked, and closed-issue warnings not already posted on
+that pull request. The comment uses the calling
 repository's `GITHUB_TOKEN`. Grant `pull-requests: write` on the issue job if
 GitHub refuses access to pull request comments.
 The action logs a warning if GitHub refuses the comment.
