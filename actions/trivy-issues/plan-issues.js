@@ -45,6 +45,10 @@ function markdownCell(value) {
     .replace(/[\\|`*_\[\]]/g, '\\$&');
 }
 
+function commentRow(advisory, finding) {
+  return [advisory, finding.severity, finding.name].map(markdownCell).join(' | ');
+}
+
 async function planIssues(findings, pages, {
   runUrl, getCommit, canAssign, blame = blameCommit,
 }) {
@@ -81,15 +85,23 @@ async function planIssues(findings, pages, {
   const commits = new Map();
   const assignable = new Map();
   const existingIssues = new Map();
+  const closedWarnings = new Map();
   for (const [advisory, group] of groups) {
-    for (const [fingerprint, finding] of new Map(group.map((finding) => [finding.fingerprint, finding]))) {
+    for (const finding of group) {
+      const { fingerprint } = finding;
       const issue = tracked.get(fingerprint);
-      if (issue?.state === 'open') existingIssues.set(issue.number, { number: issue.number, url: issue.html_url });
-      if (issue?.state !== 'closed') continue;
-      plan.stillDetected.push({
-        marker: `<!-- trivy-still-detected:${issue.number}:${fingerprint} -->`,
-        line: `- ${advisory} in ${markdownCell(finding.name)} — [closed issue #${issue.number}](${issue.html_url})`,
-      });
+      if (issue?.state === 'open') {
+        if (!existingIssues.has(issue.number)) {
+          existingIssues.set(issue.number, { number: issue.number, url: issue.html_url, commentRows: new Set() });
+        }
+        existingIssues.get(issue.number).commentRows.add(commentRow(advisory, finding));
+      }
+      if (issue?.state === 'closed' && !closedWarnings.has(fingerprint)) {
+        closedWarnings.set(fingerprint, {
+          marker: `<!-- trivy-still-detected:${issue.number}:${fingerprint} -->`,
+          line: `- ${advisory} in ${markdownCell(finding.name)} (${markdownCell(finding.severity)}) — [closed issue #${issue.number}](${issue.html_url})`,
+        });
+      }
     }
     const fresh = group.filter(({ fingerprint }) => !tracked.has(fingerprint));
     if (fresh.length === 0) continue;
@@ -138,9 +150,15 @@ async function planIssues(findings, pages, {
       'Close this issue after verifying the affected packages have been fixed.',
     ].join('\n');
 
-    plan.newIssues.push({ title: `[Trivy exception] ${advisory}`, body, assignees: assignees.slice(0, 10) });
+    plan.newIssues.push({
+      title: `[Trivy exception] ${advisory}`,
+      body,
+      assignees: assignees.slice(0, 10),
+      commentRows: [...new Set(fresh.map((finding) => commentRow(advisory, finding)))],
+    });
   }
-  plan.existingIssues = [...existingIssues.values()];
+  plan.existingIssues = [...existingIssues.values()].map((issue) => ({ ...issue, commentRows: [...issue.commentRows] }));
+  plan.stillDetected = [...closedWarnings.values()];
   return plan;
 }
 

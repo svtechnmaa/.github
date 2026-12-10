@@ -21,7 +21,7 @@ test('groups new packages and preserves existing issues, including closed ones',
     canAssign: async (login) => ['lasteditor', 'integrator'].includes(login),
   };
   const finding = (name, locations = []) => ({
-    name, advisory: 'CVE-2026-12345', packageKey: `npm/${name}`, commit: scannedCommit, locations,
+    name, advisory: 'CVE-2026-12345', packageKey: `npm/${name}`, severity: 'HIGH', commit: scannedCommit, locations,
   });
   const located = {
     ...finding('A', [{ file: 'lock.json', start: 5, end: 5 }]),
@@ -40,8 +40,9 @@ test('groups new packages and preserves existing issues, including closed ones',
   assert.deepEqual(initial[0].assignees, ['lasteditor', 'integrator']);
   assert.equal((initial[0].body.match(/<!-- trivy-package:/g) || []).length, 3);
   assert.match(initial[0].body, /Filesystem \(fs\) \| lock\.json:5/);
-  assert.match(initial[0].body, /\| B \| — \| Container image \|/);
-  assert.match(initial[0].body, /\| B \| — \| Dockerfile \|/);
+  assert.match(initial[0].body, /\| B \| HIGH \| Container image \|/);
+  assert.match(initial[0].body, /\| B \| HIGH \| Dockerfile \|/);
+  assert.deepEqual(initial[0].commentRows, ['CVE-2026-12345 | HIGH | A', 'CVE-2026-12345 | HIGH | B', 'CVE-2026-12345 | HIGH | C']);
   assert.doesNotMatch(initial[0].body, /Exception through/);
 
   const closedIssue = { ...initial[0], number: 1, state: 'closed', html_url: 'https://github.com/example/repo/issues/1' };
@@ -49,7 +50,7 @@ test('groups new packages and preserves existing issues, including closed ones',
   const repeated = await plan(finding('C'), { ...finding('C'), scanType: 'image' });
   assert.deepEqual(repeated.newIssues, []);
   assert.equal(repeated.stillDetected.length, 1);
-  assert.match(repeated.stillDetected[0].line, /CVE-2026-12345 in C.*closed issue #1/);
+  assert.match(repeated.stillDetected[0].line, /CVE-2026-12345 in C \(HIGH\).*closed issue #1/);
   assert.match(repeated.stillDetected[0].line, /https:\/\/github\.com\/example\/repo\/issues\/1/);
 
   const { newIssues: next, stillDetected } = await plan(finding('C'), finding('D'));
@@ -60,10 +61,10 @@ test('groups new packages and preserves existing issues, including closed ones',
   assert.deepEqual(next[0].assignees, ['integrator']);
   issues.push({ ...next[0], number: 2, state: 'open', html_url: 'https://github.com/example/repo/issues/2' });
   assert.deepEqual(await plan(finding('D'), finding('D')), {
-    newIssues: [], stillDetected: [], existingIssues: [{ number: 2, url: issues[1].html_url }],
+    newIssues: [], stillDetected: [], existingIssues: [{ number: 2, url: issues[1].html_url, commentRows: ['CVE-2026-12345 | HIGH | D'] }],
   });
   issues.push({ ...closedIssue, number: 3, state: 'open', html_url: 'https://github.com/example/repo/issues/3' });
   assert.deepEqual(await plan(finding('C')), {
-    newIssues: [], stillDetected: [], existingIssues: [{ number: 3, url: issues[2].html_url }],
+    newIssues: [], stillDetected: [], existingIssues: [{ number: 3, url: issues[2].html_url, commentRows: ['CVE-2026-12345 | HIGH | C'] }],
   });
 });

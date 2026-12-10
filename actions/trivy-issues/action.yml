@@ -125,9 +125,9 @@ runs:
             }
 
             if (process.env.WRITE_JOB_SUMMARY === 'true') core.summary.addHeading('Trivy vulnerability issues', 2);
-            for (const issue of plan) {
+            for (const { commentRows, ...issue } of plan) {
               const { data } = await github.rest.issues.create({ ...target, ...issue, labels: [label.name] });
-              created.push({ number: data.number, url: data.html_url });
+              created.push({ number: data.number, url: data.html_url, commentRows });
               core.info(`Created Trivy issue #${data.number} - ${data.html_url}`);
               if (process.env.WRITE_JOB_SUMMARY === 'true') {
                 await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
@@ -157,12 +157,17 @@ runs:
           const existing = JSON.parse(process.env.TRIVY_EXISTING_ISSUES || '[]');
           const warnings = JSON.parse(process.env.TRIVY_STILL_DETECTED || '[]');
           const pull = { ...context.repo, issue_number: number };
-          const issueLines = (entries) => entries.map(({ number, url }) => `- [Issue #${number}](${url})`).join('\n');
+          const issueTable = (entries) => [
+            '| Issue | CVE / advisory | Severity | Package |',
+            '| --- | --- | --- | --- |',
+            ...entries.flatMap(({ number, url, commentRows }) =>
+              commentRows.map((row) => `| [#${number}](${url}) | ${row} |`)),
+          ].join('\n');
           let operation = 'read existing PR comments';
           try {
             const sections = [];
             if (issues.length > 0) {
-              sections.push(`### New Trivy issues\n\n${issueLines(issues)}`);
+              sections.push(`### New Trivy issues\n\n${issueTable(issues)}`);
             }
             if (existing.length > 0 || warnings.length > 0) {
               const unlinked = new Map(existing.map((issue) => [issue.url, issue]));
@@ -179,7 +184,7 @@ runs:
                 if (unlinked.size === 0 && remaining.size === 0) break;
               }
               if (unlinked.size > 0) {
-                sections.push(`### Existing Trivy issues\n\n${issueLines([...unlinked.values()])}`);
+                sections.push(`### Existing Trivy issues\n\n${issueTable([...unlinked.values()])}`);
               }
               if (remaining.size > 0) {
                 sections.push([

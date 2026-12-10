@@ -92,7 +92,8 @@ When the latest report still shows a package tracked by a closed issue, the
 job summary lists it under **Still detected** with a link to the closed issue.
 On pull request runs, the comment includes newly opened issues, matching
 open issues not yet linked, and closed-issue warnings not already posted on
-that pull request. The comment uses the calling
+that pull request. Each entry shows the advisory ID, severity, and affected
+package. The comment uses the calling
 repository's `GITHUB_TOKEN`. Grant `pull-requests: write` on the issue job if
 GitHub refuses access to pull request comments.
 The action logs a warning if GitHub refuses the comment.
