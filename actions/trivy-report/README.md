@@ -18,7 +18,8 @@ Call this action once after the Trivy scan actions. It reads their collected res
 | `gate_failed` | `true` if a scan failed or a non-ignored finding was found. |
 | `notification_required` | `true` if findings or scan errors require an email. |
 | `notification_artifact_name` | Artifact containing `trivy-mail.html`, `trivy-mail.txt`, and `trivy-mail-details.json`. |
-| `trivy_issue_artifact` | Artifact containing vulnerability findings covered by an active exception from a successful scan. Empty when tracking is disabled or there are no eligible findings. |
+| `trivy_issue_artifact` | Name of the uploaded issue artifact. Empty if there are no eligible vulnerabilities or the upload did not succeed. |
+| `trivy_issue_upload_status` | Issue artifact upload outcome: `skipped`, `success`, `failed`, or `cancelled`. A failed upload adds a warning to the Job Summary. |
 
 Vulnerabilities and misconfigurations can be allowed independently by repository policy. Allowed findings remain visible in the Summary and email but do not block the scan gate. Secrets and scan errors always block. Clean scans produce a Summary but no email artifact. Legacy output names remain available during migration.
 
@@ -53,7 +54,7 @@ counts as well as vulnerability and secret counts.
 
 `scan-secret.yml` and the CI starter workflow use their existing scans.
 Issue tracking is enabled by default. Each issue job uses `trivy_issue_artifact`
-and requests `issues: write`. If GitHub denies the issue operation, the issue
+and requests `issues: write` and `pull-requests: write`. If GitHub denies the issue operation, the issue
 job logs a warning with the repository and HTTP status.
 New issue URLs and links to matching existing issues are printed in the job log.
 
@@ -84,11 +85,15 @@ Keep a single caller repository per issue destination. GitHub scopes
 concurrency groups to the calling repository.
 
 Each issue groups newly observed packages for one advisory. The workflow
-checks both open and closed issues using the hidden advisory and package
-markers in their bodies. Keep these markers if you edit an issue. Developers
-close issues manually after verifying the fixes.
+checks open and closed issues labeled `trivy-exception` using the hidden
+advisory and package markers in their bodies. Keep the label and markers to
+preserve deduplication. Developers close issues manually after verifying the
+fixes.
 New issues get a `severity: <level>` label based on the highest Trivy
-severity among the packages listed in the issue.
+severity among the packages listed in the issue. The body and label reflect
+the first detection. Use the latest workflow report for current severity and
+versions. Long issue bodies list a subset of the affected locations and link
+to the full report.
 
 When the latest report still shows a package tracked by a closed issue, the
 job summary lists it under **Still detected** with a link to the closed issue.

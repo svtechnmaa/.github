@@ -60,6 +60,20 @@ function commentRow(advisory, finding) {
   return [advisory, finding.severity, finding.name, scanTypeLabel(finding.scanType)].map(markdownCell).join(' | ');
 }
 
+function renderIssueBody(header, rows, footer, runUrl) {
+  const limit = 60_000;
+  const fullBody = [header, ...rows, footer].join('\n');
+  if (fullBody.length <= limit) return fullBody;
+
+  const end = `\n\nSome affected locations were omitted. See the [workflow run](${runUrl}) for the full report.\n${footer}`;
+  let body = header;
+  for (const row of rows) {
+    if (body.length + row.length + 1 + end.length > limit) break;
+    body += `\n${row}`;
+  }
+  return body + end;
+}
+
 async function planIssues(findings, pages, {
   runUrl, getCommit, canAssign, blame = blameCommit,
 }) {
@@ -153,17 +167,20 @@ async function planIssues(findings, pages, {
 
     const previous = related.get(advisory) || [];
     const markers = [...new Set(fresh.map(({ fingerprint }) => `<!-- trivy-package:${fingerprint} -->`))];
-    const body = [
+    const header = [
       `<!-- trivy-advisory:${advisory} -->`, ...markers, '',
       `Trivy reported these packages under an active vulnerability exception on the [workflow run](${runUrl}).`, '',
       `**Exception reason** — ${markdownCell(fresh[0].reason)}`, '',
       ...(previous.length ? [`Previously tracked packages for this advisory: ${previous.map((number) => `#${number}`).join(', ')}.`, ''] : []),
       '| Package | Severity | Scan type | Target | Installed | Fixed in |',
       '| --- | --- | --- | --- | --- | --- |',
-      ...rows, '',
+    ].join('\n');
+    const footer = [
+      '',
       ...(assignees.length > 10 ? ['GitHub limits this issue to 10 assignees. See the workflow run for scan details.', ''] : []),
       'Close this issue after verifying the affected packages have been fixed.',
     ].join('\n');
+    const body = renderIssueBody(header, rows, footer, runUrl);
 
     const severities = new Set(fresh.map(({ severity }) => String(severity || '').toLowerCase()));
     const [severity, color] = severityColors.find(([level]) => severities.has(level)) || severityColors.at(-1);

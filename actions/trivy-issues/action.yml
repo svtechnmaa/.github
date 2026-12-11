@@ -59,7 +59,7 @@ runs:
           const issues = process.env.ISSUES_TOKEN ? getOctokit(process.env.ISSUES_TOKEN) : github;
           const findings = JSON.parse(fs.readFileSync(process.env.TRIVY_ISSUE_DATA_FILE, 'utf8'));
           const existing = issues.paginate.iterator(issues.rest.issues.listForRepo, {
-            ...target, state: 'all', per_page: 100,
+            ...target, state: 'all', labels: 'trivy-exception', per_page: 100,
           });
           const optional = async (request) => {
             try { return await request(); }
@@ -127,6 +127,7 @@ runs:
             knownLabels.add(label.name);
           };
           const created = [];
+          let rejected = 0;
           try {
             await ensureLabel(exceptionLabel);
 
@@ -134,13 +135,22 @@ runs:
             for (const { commentRows, severityLabel, ...issue } of plan) {
               await ensureLabel(severityLabel);
               const labels = [exceptionLabel.name, severityLabel.name];
-              const { data } = await github.rest.issues.create({ ...target, ...issue, labels });
+              const result = await github.rest.issues.create({ ...target, ...issue, labels }).catch((error) => {
+                if (error.status !== 422 || /spam/i.test(error.response?.data?.message || '')) throw error;
+                rejected++;
+                core.warning(`GitHub rejected ${issue.title} (HTTP 422). Check the issue data in the Trivy report.`);
+                return null;
+              });
+              if (!result) continue;
+
+              const { data } = result;
               created.push({ number: data.number, url: data.html_url, commentRows });
               core.info(`Created Trivy issue #${data.number} - ${data.html_url}`);
               if (process.env.WRITE_JOB_SUMMARY === 'true') {
                 await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
               }
             }
+            if (rejected > 0) core.setFailed(`GitHub rejected ${rejected} Trivy issue(s).`);
           } catch (error) {
             if ([401, 403, 404, 410].includes(error.status)) {
               core.warning(`GitHub refused the Trivy issue operation in ${owner}/${repo} (HTTP ${error.status}). Verify that the run token has issues: write and GitHub Issues is enabled.`);

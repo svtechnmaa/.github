@@ -78,3 +78,22 @@ test('groups new packages and preserves existing issues, including closed ones',
     newIssues: [], stillDetected: [], existingIssues: [{ number: 3, url: issues[2].html_url, commentRows: ['CVE-2026-12345 | HIGH | C | —'] }],
   });
 });
+
+test('limits issue body size while retaining all package markers and the report link', async () => {
+  const advisory = 'CVE-2026-12345';
+  const runUrl = 'https://github.com/example/repo/actions/runs/1';
+  const findings = Array.from({ length: 400 }, (_, index) => ({
+    advisory,
+    name: index % 2 ? 'package-one' : 'package-two',
+    packageKey: index % 2 ? 'npm/package-one' : 'npm/package-two',
+    severity: 'HIGH',
+    target: `target-${index}-${'x'.repeat(350)}`,
+  }));
+  const { newIssues } = await planIssues(findings, [], { runUrl });
+  assert.equal(newIssues.length, 1);
+  const { body } = newIssues[0];
+  assert.ok(body.length <= 60_000);
+  assert.equal((body.match(/<!-- trivy-package:/g) || []).length, 2);
+  assert.ok(body.includes('Some affected locations were omitted.'));
+  assert.ok(body.includes(runUrl));
+});

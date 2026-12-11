@@ -103,6 +103,7 @@ jobs:
       actions: read
       contents: read
       issues: write
+      pull-requests: write
     concurrency:
       group: trivy-vulnerability-issues-${{ github.repository }}
       queue: max
