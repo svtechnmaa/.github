@@ -56,7 +56,7 @@ jobs:
     steps:
       - name: Build, scan, and publish image
         id: build
-        uses: svtechnmaa/.github/actions/run_build@feat/trivy-issue
+        uses: svtechnmaa/.github/actions/run_build@main
         env:
           S3_ARTIFACT_ACCESS_KEY: ${{ secrets.S3_ARTIFACT_ACCESS_KEY }}
           S3_ARTIFACT_SECRET_KEY: ${{ secrets.S3_ARTIFACT_SECRET_KEY }}
@@ -122,7 +122,7 @@ jobs:
           s3-access-key: ${{ secrets.S3_ARTIFACT_ACCESS_KEY }}
           s3-secret-key: ${{ secrets.S3_ARTIFACT_SECRET_KEY }}
       - name: Create issues
-        uses: svtechnmaa/.github/actions/trivy-issues@feat/trivy-issue
+        uses: svtechnmaa/.github/actions/trivy-issues@main
         with:
           trivy_issue_data_file: ${{ runner.temp }}/trivy-issues/trivy-issue-data.json
 
@@ -135,7 +135,7 @@ jobs:
       actions: read
     steps:
       - name: Mail completed Trivy report
-        uses: svtechnmaa/.github/actions/trivy-mail@feat/trivy-issue
+        uses: svtechnmaa/.github/actions/trivy-mail@main
         env:
           S3_ARTIFACT_ACCESS_KEY: ${{ secrets.S3_ARTIFACT_ACCESS_KEY }}
           S3_ARTIFACT_SECRET_KEY: ${{ secrets.S3_ARTIFACT_SECRET_KEY }}

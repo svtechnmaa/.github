@@ -313,7 +313,7 @@ runs:
         inputs.enable_scans == 'true' &&
         steps.check_commit_message.outputs.no_scan != 'true' &&
         (steps.scan_dockerfile.outcome != 'skipped' || steps.scan_image.outcome != 'skipped')
-      uses: svtechnmaa/.github/actions/trivy-report@feat/trivy-issue
+      uses: svtechnmaa/.github/actions/trivy-report@main
 
     - name: Run application container
       if: >-
