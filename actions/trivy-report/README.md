@@ -7,6 +7,7 @@ Call this action once after the Trivy scan actions. It reads their collected res
 | Input | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `report_dir` | No | `$RUNNER_TEMP/trivy-collect/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT` | Directory containing collected scan folders. Set this when results were downloaded from other jobs or stored elsewhere. |
+| `track_ignored_vul` | No | `true` | Upload eligible vulnerability findings for issue tracking. |
 
 ## Outputs
 
@@ -17,6 +18,8 @@ Call this action once after the Trivy scan actions. It reads their collected res
 | `gate_failed` | `true` if a scan failed or a non-ignored finding was found. |
 | `notification_required` | `true` if findings or scan errors require an email. |
 | `notification_artifact_name` | Artifact containing `trivy-mail.html`, `trivy-mail.txt`, and `trivy-mail-details.json`. |
+| `trivy_issue_artifact` | Name of the uploaded issue artifact. Empty if there are no eligible vulnerabilities or the upload did not succeed. |
+| `trivy_issue_upload_status` | Issue artifact upload outcome: `skipped`, `success`, `failed`, or `cancelled`. A failed upload adds a warning to the Job Summary. |
 
 Vulnerabilities and misconfigurations can be allowed independently by repository policy. Allowed findings remain visible in the Summary and email but do not block the scan gate. Secrets and scan errors always block. Clean scans produce a Summary but no email artifact. Legacy output names remain available during migration.
 
@@ -46,6 +49,67 @@ target's policy, and label every finding's gate decision in the detailed Summary
 The scan gate can remain blocked by other findings even when
 some findings are allowed. The email subject includes misconfiguration
 counts as well as vulnerability and secret counts.
+
+## Vulnerability exception issues
+
+`scan-secret.yml` and the CI starter workflow use their existing scans.
+Issue tracking is enabled by default. Each issue job uses `trivy_issue_artifact`
+and requests `issues: write` and `pull-requests: write`. If GitHub denies the issue operation, the issue
+job logs a warning with the repository and HTTP status.
+New issue URLs and links to matching existing issues are printed in the job log.
+
+The issue artifact requires a passing scan gate and an active vulnerability
+exception for the repository. In CI, the issue job also requires the
+existing `scan_bypassed` output. A skipped scan, including CI with
+`no-scan`, does not produce issue candidates.
+
+The issue and email artifact transfers use the shared
+`artifact_with_s3_fallback` actions. The workflows set
+`S3_ARTIFACT_ACCESS_KEY` and `S3_ARTIFACT_SECRET_KEY` from secrets in the
+step environment for Trivy composites and pass them directly to the issue
+artifact download action.
+Successful GitHub uploads are stored on GitHub. SeaweedFS stores uploads
+that fall back after a GitHub upload failure. Without credentials, artifact
+transfers use GitHub only.
+
+| Action input | Default | Purpose |
+| --- | --- | --- |
+| `trivy_issue_data_file` | Required | Path to the downloaded `trivy-issue-data.json`. |
+| `trivy_output_format` | `json` | The action accepts the JSON issue output prepared by `trivy-report`. |
+| `repository` | Calling repository | Destination in `owner/repo` format. |
+| `issues_token` | `GITHUB_TOKEN` | Supply a secret with Issues write access when targeting another repository. |
+| `comment_on_pr` | `true` | Post a comment with Trivy issue links and warnings that have not been posted on the current pull request. |
+| `write_job_summary` | `true` | Include issue results in the Job Summary. Use `false` to keep issue results in the log. |
+
+Keep a single caller repository per issue destination. GitHub scopes
+concurrency groups to the calling repository.
+
+Each issue groups newly observed packages for one advisory. The workflow
+checks open and closed issues labeled `trivy-exception` using the hidden
+advisory and package markers in their bodies. Keep the label and markers to
+preserve deduplication. Developers close issues manually after verifying the
+fixes.
+New issues get a `severity: <level>` label based on the highest Trivy
+severity among the packages listed in the issue. The body and label reflect
+the first detection. Use the latest workflow report for current severity and
+versions. Long issue bodies list a subset of the affected locations and link
+to the full report.
+
+When the latest report still shows a package tracked by a closed issue, the
+job summary lists it under **Still detected** with a link to the closed issue.
+On pull request runs, the comment includes newly opened issues, matching
+open issues not yet linked, and closed-issue warnings not already posted on
+that pull request. Each entry shows the advisory ID, severity, affected
+package, and scan type. The comment uses the calling
+repository's `GITHUB_TOKEN`. Grant `pull-requests: write` on the issue job if
+GitHub refuses access to pull request comments.
+The action logs a warning if GitHub refuses the comment.
+
+For filesystem findings with a package location in a tracked file, the issue
+workflow assigns the author and committer of the latest change to the
+reported line range, provided GitHub can assign their accounts. For findings
+without a usable repository location, including image findings, it tries
+the committer of the scanned commit.
 
 These are scan decisions, not confirmation that the build was bypassed. When a
 workflow uses `trivy-check-scan-status`, its final step appends the actual build
