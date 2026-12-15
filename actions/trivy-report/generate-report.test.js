@@ -388,12 +388,33 @@ test('a failed filesystem preparation remains blocking alongside a successful im
   assert.match(data.summary, /Scan failed/);
 });
 
-test('groups advisories by package and installed version while counting all findings', () => {
-  const item = { ...vulnerability, InstalledVersion: '1.1.0', FixedVersion: '1.1.2, 2.1.1' };
-  const data = run([{ meta: { scan_ok: true, target: 'backend' }, report: { SchemaVersion: 2, Results: [
-    { Type: 'npm', Vulnerabilities: [item, { ...item, VulnerabilityID: 'CVE-2026-2', FixedVersion: '1.1.10, 2.1.2' }, { ...item, InstalledVersion: '2.0.0' }] },
-  ] } }]);
-  assert.equal(data.values.finding_count, '3');
-  assert.match(data.summary, /backend · pkg 1.1.0 · 2 CVE\/advisory IDs · HIGH · Suggested fix: 1.1.10/);
-  assert.match(data.summary, /backend · pkg 2.0.0 · 1 CVE\/advisory IDs/);
+
+test('groups repeated CVEs into table rows and preserves affected packages and versions', () => {
+  const item = { ...vulnerability, InstalledVersion: '1.1.0', FixedVersion: '1.1.2' };
+  const data = run([
+    { meta: { scan_ok: true, target: 'backend' }, report: { SchemaVersion: 2, Results: [
+      { Type: 'npm', Vulnerabilities: [item, item, { ...item, VulnerabilityID: 'CVE-2026-2' }, { ...item, PkgName: 'other', InstalledVersion: '2.0.0', FixedVersion: '2.1.0' }] },
+    ] } },
+    { meta: { scan_ok: true, target: 'frontend' }, report: { SchemaVersion: 2, Results: [{ Vulnerabilities: [item] }] } },
+  ]);
+  assert.equal(data.values.finding_count, '5');
+  assert.match(data.summary, /2 unique CVE\/advisory IDs · 5 findings/);
+  assert.equal(data.summary.split('[CVE-2026-1]').length - 1, 1);
+  assert.match(data.summary, /backend<br>backend<br>frontend/);
+  assert.match(data.summary, /pkg<br>other<br>pkg/);
+  assert.match(data.summary, /1.1.0<br>2.0.0<br>1.1.0/);
+  assert.match(data.summary, /1.1.2<br>2.1.0<br>1.1.2/);
+  assert.match(data.summary, /\| CVE \/ advisory \| Severity \| Scan target \| Package \| Installed \| Fixed in \|/);
+});
+
+test('mail overview cards contain uppercase categories and counts only', () => {
+  const data = run([{ meta: { scan_ok: true, allow_vulnerabilities: true, exception_details: {
+    vulnerabilities: { status: 'active', expires_at: '2027-03-25', description: 'Pending upgrade' },
+  } }, report: { SchemaVersion: 2, Results: [{ Vulnerabilities: [vulnerability] }] } }]);
+  const cards = data.htmlMail.slice(data.htmlMail.indexOf('<table'), data.htmlMail.indexOf('</table>'));
+  assert.match(cards, /VULNERABILITIES/);
+  assert.match(cards, /SECRETS/);
+  assert.match(cards, /MISCONFIGURATIONS/);
+  assert.match(cards, /SCAN ERRORS/);
+  assert.doesNotMatch(cards, /Allowed|Always block|Pending upgrade|2027-03-25/);
 });

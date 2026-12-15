@@ -40,24 +40,6 @@ function exceptionLabel(scan, category) {
   return allowed ? 'Allowed' : 'Blocking by default';
 }
 
-function fixAdvice(group) {
-  const first = group[0];
-  const versions = group.map(f => (f.FixedVersion || '').split(',').map(v => v.trim()).filter(Boolean));
-  // Only compare numeric patch releases on the installed npm major/minor line.
-  const installed = /^(\d+\.\d+)\.\d+$/.exec(first.InstalledVersion);
-  if (first.ecosystem === 'npm' && installed) {
-    const prefix = installed[1] + '.';
-    const patches = versions.map(list => list.filter(v => v.startsWith(prefix) && /^\d+\.\d+\.\d+$/.test(v)));
-    if (patches.every(list => list.length === 1)) {
-      const fixes = patches.flat();
-      fixes.sort((a, b) => Number(a.split('.')[2]) - Number(b.split('.')[2]));
-      return 'Suggested fix: ' + fixes.at(-1);
-    }
-  }
-  const common = versions[0].filter(v => versions.every(list => list.includes(v)));
-  return common.length ? 'Common reported fix: ' + common.join(', ') : 'Review fixed versions below';
-}
-
 function clean(value) {
   return String(value ?? '-').replace(/[\r\n|]/g, ' ');
 }
@@ -187,24 +169,33 @@ const summary = [
 if (!scans.length) summary.push('No scan results were collected. Check the scan steps.', '');
 
 if (totalFindings > 0) summary.push('## 3. Findings', '');
-if (totals.vulnerabilities) summary.push(`### 🛡️ Vulnerabilities (${totals.vulnerabilities} findings)`, '');
+const cveGroups = new Map();
 for (const scan of scans) {
-  const packages = new Map();
   for (const finding of scan.vulnerabilities) {
-    const key = JSON.stringify([finding.ecosystem, finding.PkgName, finding.InstalledVersion]);
-    if (!packages.has(key)) packages.set(key, []);
-    packages.get(key).push(finding);
+    // Preserve unidentified findings separately rather than merging unrelated results.
+    const key = finding.VulnerabilityID || Symbol('unknown advisory');
+    if (!cveGroups.has(key)) cveGroups.set(key, []);
+    cveGroups.get(key).push({ scan, finding });
   }
-  for (const group of packages.values()) {
-    const first = group[0];
-    const ids = new Set(group.map(f => f.VulnerabilityID).filter(Boolean));
-    const severity = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].find(level => group.some(f => f.Severity === level)) || 'UNKNOWN';
-    const fix = fixAdvice(group);
-    summary.push(`<details><summary>${html(scan.target)} · ${html(first.PkgName)} ${html(first.InstalledVersion)} · ${ids.size} CVE/advisory IDs · ${severity} · ${html(fix)}</summary>`, '',
-      markdownTable(['CVE / advisory', 'Severity', 'Fixed in', 'File / layer'], group.map(f => [
-        findingLink(f.VulnerabilityID || 'Unknown', f.PrimaryURL), markdown(f.Severity), markdown(f.FixedVersion), markdown(f.PkgPath || f.target),
-      ])), '</details>', '');
-  }
+}
+if (cveGroups.size) {
+  const rows = [...cveGroups.values()].map(group => {
+    const first = group[0].finding;
+    const severity = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].find(level => group.some(({ finding }) => finding.Severity === level)) || 'UNKNOWN';
+    const affected = new Map();
+    for (const { scan, finding } of group) {
+      const fields = [scan.target, finding.PkgName, finding.InstalledVersion, finding.FixedVersion, finding.PkgPath || finding.target];
+      const key = JSON.stringify([finding.ecosystem, ...fields]);
+      affected.set(key, fields);
+    }
+    const entries = [...affected.values()];
+    return [
+      findingLink(first.VulnerabilityID || 'Unknown', first.PrimaryURL), severity,
+      ...[0, 1, 2, 3, 4].map(column => entries.map(fields => markdown(fields[column])).join('<br>')),
+    ];
+  });
+  summary.push(`### 🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory IDs · ${totals.vulnerabilities} findings)`, '',
+    markdownTable(['CVE / advisory', 'Severity', 'Scan target', 'Package', 'Installed', 'Fixed in', 'File / layer'], rows));
 }
 const misconfigurationRows = scans.flatMap((scan) => scan.misconfigurations.map((finding) => [
   markdown(scan.target), markdown(finding.Severity), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
@@ -266,7 +257,7 @@ const body = [
 fs.writeFileSync(mailTextPath, `${body.join('\n')}\n`);
 
 const accent = totals.failures ? '#b42318' : gateFailed ? '#c2410c' : totalFindings ? '#9a6700' : '#1a7f37';
-const cards = categories.map(([label, count, decision]) => `<td style="padding:12px;border:1px solid #d0d7de;text-align:center"><div style="font-size:12px;font-weight:700;color:#57606a">${label}</div><div style="font-size:26px;font-weight:700;color:${count ? accent : '#24292f'}">${count}</div><div style="font-size:12px">${html(decision)}</div></td>`).join('');
+const cards = categories.map(([label, count]) => `<td style="padding:12px;border:1px solid #d0d7de;text-align:center"><div style="font-size:12px;font-weight:700;color:#57606a">${label.toUpperCase()}</div><div style="font-size:26px;font-weight:700;color:${count ? accent : '#24292f'}">${count}</div></td>`).join('');
 const rows = highlightedScans.map((scan) => {
   const result = scanResult(scan);
   return `<tr><td style="padding:10px;border-bottom:1px solid #d0d7de"><strong>${html(scan.kind.toUpperCase())}</strong><br>${html(scan.target)}<br><span style="font-size:12px">Vulnerability policy: ${html(exceptionLabel(scan, 'vulnerabilities'))}<br>Misconfiguration policy: ${html(exceptionLabel(scan, 'misconfigurations'))}</span></td><td style="padding:10px;border-bottom:1px solid #d0d7de;text-align:center">${scan.vulnerabilities.length}</td><td style="padding:10px;border-bottom:1px solid #d0d7de;text-align:center">${scan.secrets.length}</td><td style="padding:10px;border-bottom:1px solid #d0d7de;text-align:center">${scan.misconfigurations.length}</td><td style="padding:10px;border-bottom:1px solid #d0d7de;color:${accent};font-weight:700">${result}</td></tr>`;

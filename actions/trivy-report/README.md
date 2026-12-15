@@ -44,7 +44,7 @@ The calling workflow passes one organization variable as `finding_policy: ${{ va
 
 The exception applies through the named date in `Asia/Ho_Chi_Minh`; it blocks again from 00:00 on the following day. An absent repository or category blocks by default. The selected repository's entry must contain only the two category names above; each present category requires a real `YYYY-MM-DD` date and a nonempty description. Invalid entries fail policy evaluation. Expired exceptions remain visible in the Summary and email when findings exist. Updating the variable does not rerun existing PR checks.
 
-The Summary and email show counts, repository policy and the reasons each target blocks the gate. The Summary groups vulnerability details by target, package and installed version. Expand a group to see individual advisories and their reported fixes.
+The Summary and email show counts, repository policy and the reasons each target blocks the gate. The Summary lists one table row per CVE/advisory ID, with affected targets, packages, installed versions, reported fixes and file locations. The email overview cards show category names and counts.
 
 ## Vulnerability exception issues
 
