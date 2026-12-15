@@ -130,11 +130,11 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.doesNotMatch(data.htmlMail, /Scan targets:|Targets with findings:/);
   assert.doesNotMatch(data.mail, /Scan targets:|Targets with findings:/);
   assert.match(data.mailMetadata.subject, /\[TRIVY\]\[ACTION REQUIRED\]/);
-  assert.match(data.mail, /REVIEW REQUIRED — NOT BLOCKING/);
-  assert.match(data.htmlMail, /Secrets and scan errors always block/);
+  assert.match(data.mail, /REASON FOR TEMPORARY BYPASS/);
+  assert.match(data.htmlMail, /AFFECTED TARGETS/);
   assert.match(data.summary, /BLOCKED: secrets/);
-  assert.match(data.mail, /BLOCKED: secrets/);
-  assert.match(data.htmlMail, /BLOCKED: secrets/);
+  assert.match(data.mail, /BLOCKED \(secrets/);
+  assert.match(data.htmlMail, /BLOCKED \(secrets/);
   assert.doesNotMatch(data.htmlMail, /IGNORE_FINDING/);
   assert.match(data.htmlMail, /OPEN FULL GITHUB SUMMARY/);
   assert.doesNotMatch(data.htmlMail, /secret-rule/);
@@ -169,7 +169,7 @@ test('allowed vulnerabilities do not block the scan gate', () => {
   assert.equal(data.values.send_mail, 'true');
   assert.match(data.mailMetadata.subject, /\[FINDINGS FOUND\]/);
   assert.match(data.summary, /REVIEW REQUIRED — NOT BLOCKING/);
-  assert.match(data.htmlMail, /REVIEW REQUIRED — NOT BLOCKING/);
+  assert.match(data.htmlMail, /PASSED WITH TEMPORARY BYPASS/);
 });
 
 test('allowed misconfigurations remain visible without blocking the scan gate', () => {
@@ -185,7 +185,7 @@ test('allowed misconfigurations remain visible without blocking the scan gate', 
   assert.match(data.summary, /AVD-DS-0002/);
   assert.match(data.summary, /REVIEW REQUIRED — NOT BLOCKING/);
   assert.match(data.mail, /Misconfigurations policy: .*Allowed/);
-  assert.match(data.htmlMail, /Misconfiguration policy: Allowed/);
+  assert.match(data.htmlMail, /Misconfigurations policy: Allowed/);
 });
 
 test('expired exceptions explain why formerly allowed findings now block', () => {
@@ -201,10 +201,10 @@ test('expired exceptions explain why formerly allowed findings now block', () =>
     report: { SchemaVersion: 2, Results: [{ Vulnerabilities: [vulnerability], Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH' }] }] },
   }]);
   assert.equal(data.values.gate_failed, 'true');
-  assert.match(data.summary, /Expired after 2027-01-31/);
-  assert.match(data.summary, /Expired after 2027-02-28/);
+  assert.match(data.summary, /Expired after 31\/01\/2027/);
+  assert.match(data.summary, /Expired after 28\/02\/2027/);
   assert.match(data.summary, /Dockerfile hardening &lt;pending&gt;/);
-  assert.match(data.mail, /Expired after 2027-02-28 \(Vietnam time\)/);
+  assert.match(data.mail, /Expired after 28\/02\/2027/);
   assert.match(data.htmlMail, /Dockerfile hardening &lt;pending&gt;/);
   assert.doesNotMatch(data.htmlMail, /Dockerfile hardening <pending>/);
 });
@@ -218,8 +218,8 @@ test('active exception reports its expiration and reason without hiding findings
     report: { SchemaVersion: 2, Results: [{ Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH' }] }] },
   }]);
   assert.equal(data.values.gate_failed, 'false');
-  assert.match(data.summary, /Allowed through 2099-12-31 \(Vietnam time\): Pending hardening/);
-  assert.match(data.htmlMail, /Allowed through 2099-12-31 \(Vietnam time\): Pending hardening/);
+  assert.match(data.summary, /Allowed through 31\/12\/2099: Pending hardening/);
+  assert.match(data.htmlMail, /Allowed through 31\/12\/2099: Pending hardening/);
   assert.match(data.summary, /REVIEW REQUIRED — NOT BLOCKING/);
 });
 
@@ -248,7 +248,7 @@ test('misconfiguration permission applies only to the scan with that policy', ()
   assert.equal(data.values.gate_failed, 'true');
   assert.match(data.summary, /Misconfigurations \| 2 \|/);
   assert.match(data.mail, /Misconfigurations policy: .*Allowed/);
-  assert.match(data.mail, /BLOCKED: misconfigurations/);
+  assert.match(data.mail, /BLOCKED \(misconfigurations/);
 });
 
 for (const kind of ['filesystem', 'dockerfile', 'image']) {
@@ -297,8 +297,8 @@ test('secrets always block even in an allowed scan, with or without other findin
     assert.equal(data.mailMetadata.secret_count, 1);
     assert.match(data.mailMetadata.subject, /\[ACTION REQUIRED\]/);
     assert.match(data.summary, /BLOCKED: secrets/);
-    assert.match(data.mail, /BLOCKED: secrets/);
-    assert.match(data.htmlMail, /BLOCKED: secrets/);
+    assert.match(data.mail, /BLOCKED \(secrets/);
+    assert.match(data.htmlMail, /BLOCKED \(secrets/);
     assert.doesNotMatch(data.summary, /REVIEW REQUIRED — NOT BLOCKING/);
     assert.doesNotMatch(data.mail, /REVIEW REQUIRED — NOT BLOCKING/);
     assert.doesNotMatch(data.htmlMail, /REVIEW REQUIRED — NOT BLOCKING/);
@@ -315,7 +315,7 @@ test('allowed vulnerabilities in one scan cannot bypass misconfigurations in ano
   assert.equal(data.values.send_mail, 'true');
   assert.match(data.mailMetadata.subject, /\[ACTION REQUIRED\]/);
   assert.match(data.summary, /BLOCKED: misconfigurations/);
-  assert.match(data.mail, /BLOCKED: misconfigurations/);
+  assert.match(data.mail, /BLOCKED \(misconfigurations/);
   assert.match(data.htmlMail, /ACTION REQUIRED/);
 });
 
@@ -342,7 +342,7 @@ test('mixed scan reports distinguish allowed vulnerabilities from blocking misco
   assert.match(data.summary, /BLOCKED: misconfigurations/);
   assert.match(data.summary, /BLOCKED: vulnerabilities/);
   assert.match(data.mail, /Vulnerabilities policy: .*Allowed/);
-  assert.match(data.mail, /BLOCKED:/);
+  assert.match(data.mail, /SCAN GATE: BLOCKED/);
   assert.match(data.htmlMail, /SCAN GATE: BLOCKED \(misconfigurations, vulnerabilities\)/);
   assert.match(data.htmlMail, /SCAN GATE: BLOCKED/);
   assert.match(data.mailMetadata.subject, /1 misconfigs/);
@@ -352,8 +352,8 @@ test('scan failures cannot present their vulnerability results as allowed', () =
   const data = run([
     { meta: { kind: 'image', target: 'backend', allow_vulnerabilities: true, scan_ok: false }, report: { SchemaVersion: 2, Results: [{ Vulnerabilities: [vulnerability] }] } },
   ]);
-  assert.match(data.mail, /BLOCKED: scan error/);
-  assert.match(data.mail, /BLOCKED:/);
+  assert.match(data.mail, /BLOCKED \(scan error/);
+  assert.match(data.mail, /SCAN GATE: BLOCKED/);
   assert.doesNotMatch(data.summary, /REVIEW REQUIRED — NOT BLOCKING/);
 });
 
@@ -418,4 +418,16 @@ test('mail overview cards contain uppercase categories and counts only', () => {
   assert.match(cards, /MISCONFIGURATIONS/);
   assert.match(cards, /SCAN ERRORS/);
   assert.doesNotMatch(cards, /Allowed|Always block|Pending upgrade|2027-03-25/);
+});
+
+test('mail and Summary use day/month/year dates without a timezone suffix', () => {
+  const data = run([{ meta: { scan_ok: true, exception_details: {
+    vulnerabilities: { status: 'expired', expires_at: '2026-12-14', description: 'Pending upgrade' },
+  } }, report: { SchemaVersion: 2, Results: [{ Vulnerabilities: [vulnerability] }] } }]);
+  for (const output of [data.summary, data.mail, data.htmlMail]) {
+    assert.ok(output.includes('14/12/2026'));
+    assert.doesNotMatch(output, /Vietnam time|2026-12-14/);
+  }
+  assert.match(data.htmlMail, /EXPIRED BYPASS/);
+  assert.doesNotMatch(data.htmlMail, /SCANS NEEDING ATTENTION|REASON FOR TEMPORARY BYPASS/);
 });

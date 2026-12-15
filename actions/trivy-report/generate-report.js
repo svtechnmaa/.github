@@ -32,10 +32,14 @@ function scanResult(scan) {
   return scan.vulnerabilities.length || scan.misconfigurations.length ? 'REVIEW REQUIRED — NOT BLOCKING' : 'Clean';
 }
 
+function displayDate(value) {
+  return String(value).replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1');
+}
+
 function exceptionLabel(scan, category) {
   const detail = scan.exceptionDetails?.[category];
-  if (detail?.status === 'expired') return `Expired after ${detail.expires_at} (Vietnam time): ${detail.description}`;
-  if (detail?.status === 'active') return `Allowed through ${detail.expires_at} (Vietnam time): ${detail.description}`;
+  if (detail?.status === 'expired') return `Expired after ${displayDate(detail.expires_at)}: ${detail.description}`;
+  if (detail?.status === 'active') return `Allowed through ${displayDate(detail.expires_at)}: ${detail.description}`;
   const allowed = category === 'vulnerabilities' ? scan.allowVulnerabilities : scan.allowMisconfigurations;
   return allowed ? 'Allowed' : 'Blocking by default';
 }
@@ -226,6 +230,29 @@ if (totalFindings > 0 || totals.failures > 0) {
 if (totals.secrets) summary.push('**Secrets always block the Trivy scan gate.**', '');
 fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
 
+// Only describe exceptions for categories that actually produced findings.
+const bypassReasons = new Set();
+const expiredBypasses = new Set();
+for (const scan of scans) {
+  for (const [category, label, allowed] of [
+    ['vulnerabilities', 'Vulnerabilities', scan.allowVulnerabilities],
+    ['misconfigurations', 'Misconfigurations', scan.allowMisconfigurations],
+  ]) {
+    if (!scan[category].length) continue;
+    const detail = scan.exceptionDetails?.[category];
+    const message = label + ' policy: ' + exceptionLabel(scan, category);
+    if (detail?.status === 'expired') expiredBypasses.add(message);
+    else if (allowed) bypassReasons.add(message);
+  }
+}
+const affectedTargets = [...new Set(highlightedScans.map(scan => scan.kind.toUpperCase() + ' · ' + scan.target))];
+const nextActions = [];
+if (totals.failures) nextActions.push('Check scan logs, fix the error and rerun. Finding counts may be incomplete.');
+if (totals.secrets) nextActions.push('Remove exposed secrets and rotate or revoke the credentials.');
+if (scans.some(scan => scan.vulnerabilities.length && !scan.allowVulnerabilities)) nextActions.push('Upgrade affected packages or rebuild from a patched base image.');
+if (scans.some(scan => scan.misconfigurations.length && !scan.allowMisconfigurations)) nextActions.push('Fix the reported configuration issues.');
+if (!gateFailed && totalFindings) nextActions.push('Review and fix findings before the bypass expires.');
+
 const body = [
   `TRIVY SCAN — ${mailStatus}`,
   `REPOSITORY: ${env.GITHUB_REPOSITORY || ''}`,
@@ -238,15 +265,12 @@ const body = [
   `SECRETS: ${totals.secrets}`,
   `MISCONFIGURATIONS: ${totals.misconfigurations}`,
   `SCAN ERRORS: ${totals.failures}`,
-  ...categories.map(([name, , rule]) => name + ' policy: ' + rule),
-  'Secrets and scan errors always block. Allowed findings do not override other blocking results.',
+  ...(bypassReasons.size ? ['', 'REASON FOR TEMPORARY BYPASS', ...bypassReasons] : []),
+  ...(expiredBypasses.size ? ['', 'EXPIRED BYPASS', ...expiredBypasses] : []),
+  ...(nextActions.length ? ['', 'NEXT ACTION', ...nextActions] : []),
   '',
-  'SCANS NEEDING ATTENTION',
-  ...highlightedScans.map((scan) => {
-    const result = scanResult(scan);
-    return `${scan.kind.toUpperCase()}: ${scan.target} — vulnerability policy: ${exceptionLabel(scan, 'vulnerabilities')}; misconfiguration policy: ${exceptionLabel(scan, 'misconfigurations')}; vulnerabilities: ${scan.vulnerabilities.length}, secrets: ${scan.secrets.length}, misconfigurations: ${scan.misconfigurations.length} (${result})`;
-  }),
-  ...(!highlightedScans.length ? ['None'] : []),
+  'AFFECTED TARGETS',
+  ...affectedTargets,
   ...(totals.failures ? ['', 'SCAN ERRORS means a scan did not finish or produced no readable report. Results may be incomplete; check the scan logs and rerun.'] : []),
   ...(totals.secrets ? ['', 'Secrets always block the Trivy scan gate.'] : []),
   '',
@@ -257,19 +281,23 @@ fs.writeFileSync(mailTextPath, `${body.join('\n')}\n`);
 
 const accent = totals.failures ? '#b42318' : gateFailed ? '#c2410c' : totalFindings ? '#9a6700' : '#1a7f37';
 const cards = categories.map(([label, count]) => `<td style="padding:12px;border:1px solid #d0d7de;text-align:center"><div style="font-size:12px;font-weight:700;color:#57606a">${label.toUpperCase()}</div><div style="font-size:26px;font-weight:700;color:${count ? accent : '#24292f'}">${count}</div></td>`).join('');
-const rows = highlightedScans.map((scan) => {
-  const result = scanResult(scan);
-  return `<tr><td style="padding:10px;border-bottom:1px solid #d0d7de"><strong>${html(scan.kind.toUpperCase())}</strong><br>${html(scan.target)}<br><span style="font-size:12px">Vulnerability policy: ${html(exceptionLabel(scan, 'vulnerabilities'))}<br>Misconfiguration policy: ${html(exceptionLabel(scan, 'misconfigurations'))}</span></td><td style="padding:10px;border-bottom:1px solid #d0d7de;text-align:center">${scan.vulnerabilities.length}</td><td style="padding:10px;border-bottom:1px solid #d0d7de;text-align:center">${scan.secrets.length}</td><td style="padding:10px;border-bottom:1px solid #d0d7de;text-align:center">${scan.misconfigurations.length}</td><td style="padding:10px;border-bottom:1px solid #d0d7de;color:${accent};font-weight:700">${result}</td></tr>`;
-}).join('');
+const exceptionSections = [
+  ['REASON FOR TEMPORARY BYPASS', bypassReasons, '#fff8c5'],
+  ['EXPIRED BYPASS', expiredBypasses, '#ffebe9'],
+].filter(([, entries]) => entries.size).map(([title, entries, background]) =>
+  `<h2 style="font-size:17px;margin-top:24px">${title}</h2><div style="padding:12px;background:${background}">${[...entries].map(entry => `<p style="margin:6px 0">${html(entry)}</p>`).join('')}</div>`
+).join('');
 const htmlBody = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#24292f;line-height:1.5;max-width:760px;margin:0 auto;padding:24px">
 <div style="border-left:6px solid ${accent};padding:12px 18px;background:#f6f8fa"><div style="font-size:12px;font-weight:700;color:${accent}">TRIVY SECURITY SCAN</div><h1 style="font-size:24px;margin:4px 0;color:${accent}">${mailStatus}</h1><div><strong>Repository:</strong> ${html(env.GITHUB_REPOSITORY || '')}</div><div><strong>Run attempt:</strong> ${html(runAttempt)}</div>${commitId ? `<div><strong>Commit:</strong> <a href="${html(commitUrl)}">${commitId.slice(0, 7)}</a></div>` : ''}</div>
 <h2 style="font-size:17px;margin-top:28px">FINDINGS SUMMARY</h2>
 <p><strong>SCAN GATE: ${gateLabel}</strong></p>
 <table style="border-collapse:collapse;width:100%"><tr>${cards}</tr></table>
-<p>Secrets and scan errors always block. Allowed findings do not override other blocking results.</p>
+<p style="padding:12px;background:${gateFailed ? '#ffebe9' : '#fff8c5'}"><strong>SCAN GATE: ${html(gateLabel)}${!gateFailed && totalFindings ? ' WITH TEMPORARY BYPASS' : ''}</strong></p>
+${exceptionSections}
+${nextActions.length ? `<h2 style="font-size:17px;margin-top:24px">NEXT ACTION</h2>${nextActions.map(action => `<p>${html(action)}</p>`).join('')}` : ''}
 ${totals.failures ? '<p style="padding:12px;background:#ffebe9"><strong>SCAN ERRORS</strong> means a scan did not finish or produced no readable report. Results may be incomplete; check the scan logs and rerun.</p>' : ''}
-<h2 style="font-size:17px;margin-top:28px">SCANS NEEDING ATTENTION</h2>
-${highlightedScans.length ? `<table style="border-collapse:collapse;width:100%"><thead><tr style="background:#f6f8fa;text-align:left"><th style="padding:10px 14px">TARGET</th><th style="padding:10px 14px">VULNS</th><th style="padding:10px 14px">SECRETS</th><th style="padding:10px 14px">MISCONFIGS</th><th style="padding:10px 14px">STATUS</th></tr></thead><tbody>${rows}</tbody></table>` : '<p>None.</p>'}
+<h2 style="font-size:17px;margin-top:24px">AFFECTED TARGETS</h2>
+${affectedTargets.map(target => `<p>${html(target)}</p>`).join('')}
 ${totals.secrets ? '<p style="padding:12px;background:#ffebe9"><strong>Secrets always block the Trivy scan gate.</strong></p>' : ''}
 <p style="margin-top:28px"><a href="${html(runUrl)}" style="display:inline-block;padding:12px 18px;background:#0969da;color:#fff;text-decoration:none;font-weight:700;border-radius:6px">OPEN FULL GITHUB SUMMARY</a></p>
 <p style="font-size:13px;color:#57606a">The Summary includes CVEs, affected packages, fixed versions, files, and remediation details. Secret values are not included in this email.</p>
