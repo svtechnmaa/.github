@@ -234,7 +234,6 @@ const body = [
   '',
   'FINDINGS SUMMARY',
   `SCAN GATE: ${gateLabel}`,
-  overview,
   `VULNERABILITIES: ${totals.vulnerabilities}`,
   `SECRETS: ${totals.secrets}`,
   `MISCONFIGURATIONS: ${totals.misconfigurations}`,
@@ -264,7 +263,7 @@ const rows = highlightedScans.map((scan) => {
 }).join('');
 const htmlBody = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#24292f;line-height:1.5;max-width:760px;margin:0 auto;padding:24px">
 <div style="border-left:6px solid ${accent};padding:12px 18px;background:#f6f8fa"><div style="font-size:12px;font-weight:700;color:${accent}">TRIVY SECURITY SCAN</div><h1 style="font-size:24px;margin:4px 0;color:${accent}">${mailStatus}</h1><div><strong>Repository:</strong> ${html(env.GITHUB_REPOSITORY || '')}</div><div><strong>Run attempt:</strong> ${html(runAttempt)}</div>${commitId ? `<div><strong>Commit:</strong> <a href="${html(commitUrl)}">${commitId.slice(0, 7)}</a></div>` : ''}</div>
-<h2 style="font-size:17px;margin-top:28px">FINDINGS SUMMARY</h2><p>${overview}</p>
+<h2 style="font-size:17px;margin-top:28px">FINDINGS SUMMARY</h2>
 <p><strong>SCAN GATE: ${gateLabel}</strong></p>
 <table style="border-collapse:collapse;width:100%"><tr>${cards}</tr></table>
 <p>Secrets and scan errors always block. Allowed findings do not override other blocking results.</p>

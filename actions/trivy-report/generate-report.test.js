@@ -127,7 +127,8 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.match(data.htmlMail, /<strong>Run attempt:<\/strong> 2/);
   assert.match(data.summary, /app:second/);
   assert.doesNotMatch(data.mail, /secret-rule/);
-  assert.match(data.htmlMail, /Scan targets: 3 · Targets with findings: 2 · Scan errors: 0/);
+  assert.doesNotMatch(data.htmlMail, /Scan targets:|Targets with findings:/);
+  assert.doesNotMatch(data.mail, /Scan targets:|Targets with findings:/);
   assert.match(data.mailMetadata.subject, /\[TRIVY\]\[ACTION REQUIRED\]/);
   assert.match(data.mail, /REVIEW REQUIRED — NOT BLOCKING/);
   assert.match(data.htmlMail, /Secrets and scan errors always block/);
