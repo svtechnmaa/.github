@@ -97,6 +97,9 @@ outputs:
   notification_artifact_name:
     description: Artifact containing the prepared Trivy notification.
     value: ${{ steps.trivy_report.outputs.notification_artifact_name }}
+  trivy_issue_artifact:
+    description: Artifact containing allowed vulnerabilities available for issue creation.
+    value: ${{ steps.trivy_report.outputs.trivy_issue_artifact }}
   trivy_report_outcome:
     description: Outcome of the consolidated Trivy report step.
     value: ${{ steps.trivy_report.outcome }}

@@ -55,10 +55,12 @@ runs:
   using: composite
   steps:
     - name: Download Trivy mail files
-      uses: actions/download-artifact@v7
+      uses: svtechnmaa/.github/actions/artifact_with_s3_fallback/download@dbce98c08bc410b644ff5cfdc957cf989ccfefb9
       with:
         name: ${{ inputs.notification_artifact_name || inputs.artifact_name }}
         path: .
+        s3-access-key: ${{ env.S3_ARTIFACT_ACCESS_KEY }}
+        s3-secret-key: ${{ env.S3_ARTIFACT_SECRET_KEY }}
 
     - name: Read mail details
       id: mail_details

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { generateReport } = require('./generate-report');
 
-function run(scans, runAttempt = '1') {
+function run(scans, runAttempt = '1', trackIssues = false, sourceCommit = '') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trivy-report-test-'));
   const reportDir = path.join(root, 'reports');
   fs.mkdirSync(reportDir);
@@ -20,6 +20,9 @@ function run(scans, runAttempt = '1') {
   generateReport({
       ...process.env,
       REPORT_DIR: reportDir,
+      RUNNER_TEMP: root,
+      TRACK_IGNORED_VUL: String(trackIssues),
+      TRIVY_ISSUE_SOURCE_SHA: sourceCommit,
       GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: summary,
       GITHUB_RUN_ID: '123',
@@ -37,6 +40,9 @@ function run(scans, runAttempt = '1') {
     mail: fs.readFileSync(path.join(root, 'trivy-mail.txt'), 'utf8'),
     htmlMail: fs.readFileSync(path.join(root, 'trivy-mail.html'), 'utf8'),
     mailMetadata: JSON.parse(fs.readFileSync(path.join(root, 'trivy-mail-details.json'), 'utf8')),
+    issueCandidates: values.trivy_issue_data_path
+      ? JSON.parse(fs.readFileSync(values.trivy_issue_data_path, 'utf8'))
+      : [],
   };
   fs.rmSync(root, { recursive: true, force: true });
   return data;
@@ -44,6 +50,54 @@ function run(scans, runAttempt = '1') {
 
 const vulnerability = { VulnerabilityID: 'CVE-2026-1', PrimaryURL: 'https://example.com/CVE-2026-1', Severity: 'HIGH', PkgName: 'pkg', FixedVersion: '2.0' };
 const secret = { RuleID: 'secret-rule', Severity: 'HIGH', Title: 'Credential', StartLine: 4 };
+
+test('exports only successful scans with active vulnerability exceptions for issue creation', () => {
+  const report = { SchemaVersion: 2, Results: [{
+    Target: './.trivy-scope/package-lock.json',
+    Type: 'npm',
+    Vulnerabilities: [{ ...vulnerability, PkgID: 'pkg@1.0' }],
+    Packages: [{
+      ID: 'pkg@1.0',
+      Identifier: { PURL: 'pkg:npm/pkg@1.0' },
+      Locations: [{ StartLine: 4, EndLine: 6 }],
+    }],
+  }] };
+  const meta = {
+    kind: 'filesystem',
+    commit_id: 'a'.repeat(40),
+    scan_ok: true,
+    allow_vulnerabilities: true,
+    exception_details: {
+      vulnerabilities: { status: 'active', description: 'Upgrade pending', expires_at: '2027-03-31' },
+    },
+  };
+  const expired = { vulnerabilities: { ...meta.exception_details.vulnerabilities, status: 'expired' } };
+  const allowed = { meta, report };
+  const scannedCommit = 'b'.repeat(40);
+  const data = run([allowed], '1', true, scannedCommit);
+  assert.equal(data.values.gate_failed, 'false');
+  assert.equal(path.basename(data.values.trivy_issue_data_path), 'trivy-issue-data.json');
+  assert.match(data.values.trivy_issue_artifact, /^trivy-issue-data-123-1-/);
+  assert.equal(data.issueCandidates.length, 1);
+  assert.equal(data.issueCandidates[0].expires, undefined);
+  assert.equal(data.issueCandidates[0].packageKey, 'npm/pkg');
+  assert.equal(data.issueCandidates[0].scanType, 'filesystem');
+  assert.equal(data.issueCandidates[0].commit, meta.commit_id);
+  assert.equal(data.issueCandidates[0].sourceCommit, scannedCommit);
+  assert.deepEqual(data.issueCandidates[0].locations, [{ file: 'package-lock.json', start: 4, end: 6 }]);
+
+  for (const blocked of [
+    { meta: { ...meta, scan_ok: false }, report },
+    { meta: { ...meta, exception_details: expired, allow_vulnerabilities: false }, report },
+    { meta, report: { SchemaVersion: 2, Results: [{ Secrets: [secret] }] } },
+  ]) {
+    const mixed = run([allowed, blocked], '1', true);
+    assert.equal(mixed.values.gate_failed, 'true');
+    assert.equal(mixed.values.trivy_issue_artifact, undefined);
+  }
+  const missing = run([], '1', true);
+  assert.equal(missing.values.trivy_issue_artifact, undefined);
+});
 
 test('combines repeated scans and records secret count for downstream mail', () => {
   const data = run([

@@ -1,0 +1,227 @@
+name: File Trivy Vulnerability Issues
+description: Create issues for newly observed packages under active vulnerability exceptions.
+
+inputs:
+  trivy_issue_data_file:
+    description: Path to the JSON issue candidates prepared by trivy-report.
+    required: true
+  trivy_output_format:
+    description: Trivy output format used to prepare the artifact. Use json.
+    required: false
+    default: json
+  repository:
+    description: Issue destination in owner/repo format. Defaults to the current repository.
+    required: false
+    default: ''
+  issues_token:
+    description: Optional token with write access to the destination repository's issues.
+    required: false
+    default: ''
+  comment_on_pr:
+    description: Comment on the current pull request with issue links and warnings that have not been posted there.
+    required: false
+    default: 'true'
+  write_job_summary:
+    description: Include issue results in the GitHub Actions job summary.
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Plan new issues from the Trivy artifact
+      id: plan
+      uses: actions/github-script@v9
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        TRIVY_ISSUE_DATA_FILE: ${{ inputs.trivy_issue_data_file }}
+        TRIVY_OUTPUT_FORMAT: ${{ inputs.trivy_output_format }}
+        ISSUE_REPOSITORY: ${{ inputs.repository || github.repository }}
+        ISSUES_TOKEN: ${{ inputs.issues_token }}
+        WRITE_JOB_SUMMARY: ${{ inputs.write_job_summary }}
+      with:
+        script: |
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { planIssues } = require(path.join(process.env.ACTION_PATH, 'plan-issues.js'));
+          if (process.env.TRIVY_OUTPUT_FORMAT !== 'json') {
+            throw new Error('Trivy issue candidates require JSON output.');
+          }
+          if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(process.env.ISSUE_REPOSITORY)) {
+            throw new Error('Specify the issue repository in owner/repo format.');
+          }
+          if (process.env.ISSUE_REPOSITORY.toLowerCase() !== process.env.GITHUB_REPOSITORY.toLowerCase()
+              && !process.env.ISSUES_TOKEN) {
+            throw new Error('Set issues_token to create issues in a different repository.');
+          }
+          const [owner, repo] = process.env.ISSUE_REPOSITORY.split('/');
+          const target = { owner, repo };
+          const issues = process.env.ISSUES_TOKEN ? getOctokit(process.env.ISSUES_TOKEN) : github;
+          const findings = JSON.parse(fs.readFileSync(process.env.TRIVY_ISSUE_DATA_FILE, 'utf8'));
+          const existing = issues.paginate.iterator(issues.rest.issues.listForRepo, {
+            ...target, state: 'all', labels: 'trivy-exception', per_page: 100,
+          });
+          const optional = async (request) => {
+            try { return await request(); }
+            catch (error) { if (error.status !== 404) throw error; }
+          };
+          const { newIssues, stillDetected, existingIssues } = await planIssues(findings, existing, {
+            runUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`,
+            getCommit: (ref) => optional(async () => (await github.rest.repos.getCommit({ ...context.repo, ref })).data),
+            canAssign: (assignee) => optional(() => issues.rest.issues.checkUserCanBeAssigned({ ...target, assignee })),
+          });
+          for (const issue of existingIssues) {
+            core.info(`Existing Trivy issue #${issue.number} - ${issue.url}`);
+          }
+          if (existingIssues.length > 0) core.setOutput('existing_issues', JSON.stringify(existingIssues));
+          if (stillDetected.length > 0) {
+            core.setOutput('still_detected', JSON.stringify(stillDetected));
+            const lines = stillDetected.map(({ line }) => line).join('\n');
+            core.info(`Still detected\n${lines}`);
+            if (process.env.WRITE_JOB_SUMMARY === 'true') {
+              await core.summary.addHeading('Still detected', 2)
+                .addRaw('Trivy still detects these vulnerabilities. Review the closed issues and reopen them if needed.')
+                .addEOL().addEOL().addRaw(lines).addEOL().write();
+            }
+          }
+          if (newIssues.length === 0) {
+            const message = 'All reported vulnerability packages already have issues.';
+            core.info(message);
+            if (process.env.WRITE_JOB_SUMMARY === 'true') {
+              await core.summary.addHeading('Trivy vulnerability issues', 2).addRaw(message).write();
+            }
+            return;
+          }
+          const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'trivy-issue-plan-'));
+          const file = path.join(dir, 'issues.json');
+          fs.writeFileSync(file, JSON.stringify(newIssues));
+          core.setOutput('file', file);
+
+    - name: Create issues using GitHub REST
+      id: create
+      if: steps.plan.outputs.file != ''
+      uses: actions/github-script@v9
+      env:
+        ISSUE_REPOSITORY: ${{ inputs.repository || github.repository }}
+        ISSUE_PLAN: ${{ steps.plan.outputs.file }}
+        WRITE_JOB_SUMMARY: ${{ inputs.write_job_summary }}
+      with:
+        github-token: ${{ inputs.issues_token || github.token }}
+        script: |
+          const fs = require('node:fs');
+          const [owner, repo] = process.env.ISSUE_REPOSITORY.split('/');
+          const target = { owner, repo };
+          const plan = JSON.parse(fs.readFileSync(process.env.ISSUE_PLAN, 'utf8'));
+          const exceptionLabel = {
+            name: 'trivy-exception', color: 'D4A72C', description: 'Vulnerability covered by a Trivy exception',
+          };
+          const knownLabels = new Set();
+          const ensureLabel = async (label) => {
+            if (knownLabels.has(label.name)) return;
+            try {
+              await github.rest.issues.getLabel({ ...target, name: label.name });
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              await github.rest.issues.createLabel({ ...target, ...label });
+            }
+            knownLabels.add(label.name);
+          };
+          const created = [];
+          let rejected = 0;
+          try {
+            await ensureLabel(exceptionLabel);
+
+            if (process.env.WRITE_JOB_SUMMARY === 'true') core.summary.addHeading('Trivy vulnerability issues', 2);
+            for (const { commentRows, severityLabel, ...issue } of plan) {
+              await ensureLabel(severityLabel);
+              const labels = [exceptionLabel.name, severityLabel.name];
+              const result = await github.rest.issues.create({ ...target, ...issue, labels }).catch((error) => {
+                if (error.status !== 422 || /spam/i.test(error.response?.data?.message || '')) throw error;
+                rejected++;
+                core.warning(`GitHub rejected ${issue.title} (HTTP 422). Check the issue data in the Trivy report.`);
+                return null;
+              });
+              if (!result) continue;
+
+              const { data } = result;
+              created.push({ number: data.number, url: data.html_url, commentRows });
+              core.info(`Created Trivy issue #${data.number} - ${data.html_url}`);
+              if (process.env.WRITE_JOB_SUMMARY === 'true') {
+                await core.summary.addLink(`Issue #${data.number}`, data.html_url).addEOL().write();
+              }
+            }
+            if (rejected > 0) core.setFailed(`GitHub rejected ${rejected} Trivy issue(s).`);
+          } catch (error) {
+            if ([401, 403, 404, 410].includes(error.status)) {
+              core.warning(`GitHub refused the Trivy issue operation in ${owner}/${repo} (HTTP ${error.status}). Verify that the run token has issues: write and GitHub Issues is enabled.`);
+            }
+            throw error;
+          } finally {
+            if (created.length > 0) core.setOutput('issues', JSON.stringify(created));
+          }
+
+    - name: Comment on the pull request with Trivy results
+      if: ${{ !cancelled() && inputs.comment_on_pr == 'true' && github.event_name == 'pull_request' &&
+        (steps.create.outputs.issues != '' || steps.plan.outputs.existing_issues != '' || steps.plan.outputs.still_detected != '') }}
+      uses: actions/github-script@v9
+      env:
+        TRIVY_CREATED_ISSUES: ${{ steps.create.outputs.issues }}
+        TRIVY_EXISTING_ISSUES: ${{ steps.plan.outputs.existing_issues }}
+        TRIVY_STILL_DETECTED: ${{ steps.plan.outputs.still_detected }}
+      with:
+        script: |
+          const number = context.payload.pull_request.number;
+          const issues = JSON.parse(process.env.TRIVY_CREATED_ISSUES || '[]');
+          const existing = JSON.parse(process.env.TRIVY_EXISTING_ISSUES || '[]');
+          const warnings = JSON.parse(process.env.TRIVY_STILL_DETECTED || '[]');
+          const pull = { ...context.repo, issue_number: number };
+          const issueTable = (entries) => [
+            '| Issue | CVE / advisory | Severity | Package | Scan type |',
+            '| --- | --- | --- | --- | --- |',
+            ...entries.flatMap(({ number, url, commentRows }) =>
+              commentRows.map((row) => `| [#${number}](${url}) | ${row} |`)),
+          ].join('\n');
+          let operation = 'read existing PR comments';
+          try {
+            const sections = [];
+            if (issues.length > 0) {
+              sections.push(`### New Trivy issues\n\n${issueTable(issues)}`);
+            }
+            if (existing.length > 0 || warnings.length > 0) {
+              const unlinked = new Map(existing.map((issue) => [issue.url, issue]));
+              const remaining = new Map(warnings.map((warning) => [warning.marker, warning.line]));
+              for await (const { data } of github.paginate.iterator(github.rest.issues.listComments, { ...pull, per_page: 100 })) {
+                for (const comment of data) {
+                  if (comment.user?.login !== 'github-actions[bot]') continue;
+                  const body = comment.body || '';
+                  for (const [, url] of body.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)) unlinked.delete(url);
+                  for (const marker of body.matchAll(/<!-- trivy-still-detected:\d+:[a-f0-9]{64} -->/g)) {
+                    remaining.delete(marker[0]);
+                  }
+                }
+                if (unlinked.size === 0 && remaining.size === 0) break;
+              }
+              if (unlinked.size > 0) {
+                sections.push(`### Existing Trivy issues\n\n${issueTable([...unlinked.values()])}`);
+              }
+              if (remaining.size > 0) {
+                sections.push([
+                  '### Still detected',
+                  'Review these closed issues and reopen them if needed.',
+                  [...remaining.values()].join('\n'),
+                  [...remaining.keys()].join('\n'),
+                ].join('\n\n'));
+              }
+            }
+            if (sections.length === 0) return;
+            operation = 'post the PR comment';
+            await github.rest.issues.createComment({
+              ...pull,
+              body: sections.join('\n\n'),
+            });
+          } catch (error) {
+            const status = error.status ? ` (HTTP ${error.status})` : '';
+            const message = error.response?.data?.message;
+            const detail = typeof message === 'string' ? ` ${message}` : '';
+            core.warning(`Could not ${operation} for Trivy on PR #${number}${status}.${detail} Check pull-requests: write on the job. Issue links are in the job log.`);
+          }

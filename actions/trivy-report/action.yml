@@ -6,6 +6,10 @@ inputs:
     description: Directory containing collected scan folders; defaults to this run's runner temp directory.
     required: false
     default: ""
+  track_ignored_vul:
+    description: Upload issue candidates for vulnerabilities covered by an active finding exception.
+    required: false
+    default: 'true'
 
 outputs:
   total_findings:
@@ -35,6 +39,12 @@ outputs:
   notification_artifact_name:
     description: Artifact containing the prepared email payload.
     value: ${{ steps.report.outputs.notification_artifact_name }}
+  trivy_issue_artifact:
+    description: Name of the successfully uploaded vulnerability data artifact.
+    value: ${{ steps.upload_issue.outcome == 'success' && steps.report.outputs.trivy_issue_artifact || '' }}
+  trivy_issue_upload_status:
+    description: Outcome of the issue artifact upload (skipped, success, failed, or cancelled).
+    value: ${{ steps.upload_issue.outcome == 'failure' && 'failed' || steps.upload_issue.outcome || 'skipped' }}
 
 runs:
   using: composite
@@ -44,12 +54,34 @@ runs:
       shell: bash
       env:
         REPORT_DIR: ${{ inputs.report_dir }}
+        TRACK_IGNORED_VUL: ${{ inputs.track_ignored_vul }}
         ACTION_PATH: ${{ github.action_path }}
       run: node "$ACTION_PATH/generate-report.js"
 
+    - name: Save vulnerability issue candidates
+      id: upload_issue
+      if: steps.report.outputs.trivy_issue_artifact != ''
+      continue-on-error: true
+      uses: svtechnmaa/.github/actions/artifact_with_s3_fallback/upload@dbce98c08bc410b644ff5cfdc957cf989ccfefb9
+      with:
+        name: ${{ steps.report.outputs.trivy_issue_artifact }}
+        path: ${{ steps.report.outputs.trivy_issue_data_path }}
+        if-no-files-found: error
+        s3-access-key: ${{ env.S3_ARTIFACT_ACCESS_KEY }}
+        s3-secret-key: ${{ env.S3_ARTIFACT_SECRET_KEY }}
+
+    - name: Report unavailable issue artifact
+      if: ${{ !cancelled() && steps.upload_issue.outcome == 'failure' }}
+      shell: bash
+      continue-on-error: true
+      run: |
+        message='Trivy could not upload the issue artifact to GitHub or SeaweedFS. The allowed vulnerabilities from this run could not be sent to the issue job.'
+        echo "::warning::$message"
+        printf '\n> [!WARNING]\n> %s\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+
     - name: Save mail for downstream job
       if: steps.report.outputs.notification_required == 'true'
-      uses: actions/upload-artifact@v7
+      uses: svtechnmaa/.github/actions/artifact_with_s3_fallback/upload@dbce98c08bc410b644ff5cfdc957cf989ccfefb9
       with:
         name: ${{ steps.report.outputs.notification_artifact_name }}
         path: |
@@ -57,6 +89,8 @@ runs:
           trivy-mail.html
           trivy-mail-details.json
         if-no-files-found: error
+        s3-access-key: ${{ env.S3_ARTIFACT_ACCESS_KEY }}
+        s3-secret-key: ${{ env.S3_ARTIFACT_SECRET_KEY }}
 
     - name: Evaluate Trivy scan results
       if: always()
