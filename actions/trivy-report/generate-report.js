@@ -209,11 +209,9 @@ const [owner, ...repositoryParts] = repository.split('/');
 const summaryOwner = owner ? '%' + owner.charCodeAt(0).toString(16) + owner.slice(1) : '';
 const summaryRepository = [summaryOwner, ...repositoryParts].join('/');
 const summaryCommitUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${summaryRepository}/commit/${commitId}`;
-const summaryRunUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${summaryRepository}/actions/runs/${runId}/attempts/${runAttempt}`;
 const context = [`**Repository:** ${markdown(repository)}`];
 if (commitId) context.push(`**Commit:** [\`${commitId.slice(0, 7)}\`](${summaryCommitUrl})`);
 if (commitAuthor) context.push(`**Author:** ${markdown(commitAuthor)}`);
-context.push(`**Run:** [#${runId} · attempt ${runAttempt}](${summaryRunUrl})`);
 
 const summary = [
   `# 🔍 Trivy · ${statusLabel}`,

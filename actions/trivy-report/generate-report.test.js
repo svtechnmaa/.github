@@ -133,7 +133,7 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.match(data.summary, /Secrets: \*\*Always blocks\*\*/);
   assert.match(data.summary, /\| image: app:first \| 1 secret \| Secrets: \*\*Always blocks\*\*/);
   assert.doesNotMatch(data.summary, /allow_vulnerabilities/);
-  assert.match(data.summary, /actions\/runs\/123\/attempts\/2/);
+  assert.doesNotMatch(data.summary, /\*\*Run:\*\*|actions\/runs\/123\/attempts\/2/);
   assert.match(data.mail, /OPEN FULL GITHUB SUMMARY: https:\/\/github\.com\/svtechnmaa\/svtech_report\/actions\/runs\/123\/attempts\/2/);
   assert.match(data.htmlMail, /href="https:\/\/github\.com\/svtechnmaa\/svtech_report\/actions\/runs\/123\/attempts\/2"/);
   assert.equal(data.htmlMail.split('https://github.com/svtechnmaa/svtech_report/actions/runs/123/attempts/2').length - 1, 1);
@@ -500,14 +500,13 @@ test('Debian version tildes display literally in grouped Summary rows', () => {
   assert.equal(data.values.finding_count, '2');
 });
 
-test('Summary commit and run URLs survive masking of a public repository owner', () => {
+test('Summary commit URL survives masking of a public repository owner without a self-link', () => {
   const data = run([{ meta: { scan_ok: true, kind: 'image', target: 'app:1', commit_id: '123456789abcdef' },
     report: { SchemaVersion: 2, Results: [{ Secrets: [secret] }] } }]);
   assert.match(data.summary, /ACTION REQUIRED · Blocked by secrets/);
   assert.doesNotMatch(data.summary, /Scan gate:|Scan targets:|Targets with findings:/);
+  assert.doesNotMatch(data.summary, /\*\*Run:\*\*|actions\/runs\/123\/attempts\/1/);
   const masked = data.summary.replaceAll('svtechnmaa', '***');
   const commitLink = masked.match(/https:\/\/github.com\/[^ )]+\/commit\/123456789abcdef/)[0];
-  const runLink = masked.match(/https:\/\/github.com\/[^ )]+\/actions\/runs\/123\/attempts\/1/)[0];
   assert.equal(decodeURI(commitLink), 'https://github.com/svtechnmaa/svtech_report/commit/123456789abcdef');
-  assert.equal(decodeURI(runLink), 'https://github.com/svtechnmaa/svtech_report/actions/runs/123/attempts/1');
 });
