@@ -64,7 +64,7 @@ function markdownTable(headers, rows) {
 }
 
 function markdown(value) {
-  return clean(value).replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return clean(value).replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/~/g, '&#126;');
 }
 
 function findingLink(label, url) {

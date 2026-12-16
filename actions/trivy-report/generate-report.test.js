@@ -444,3 +444,14 @@ test('compact mail shows one gate notice with actions and no repeated section he
   assert.match(data.htmlMail, /Image: app:1/);
   assert.doesNotMatch(data.htmlMail, /NEXT ACTION|AFFECTED TARGETS|REASON FOR TEMPORARY BYPASS|Secrets always block|SCAN GATE/);
 });
+
+test('Debian version tildes display literally in grouped Summary rows', () => {
+  const item = { ...vulnerability, InstalledVersion: '3.0.18-1~deb12u2', FixedVersion: '3.0.19-1~deb12u2' };
+  const data = run([{ meta: { scan_ok: true, kind: 'image', target: 'app:1' }, report: { SchemaVersion: 2, Results: [{
+    Type: 'debian', Vulnerabilities: [{ ...item, PkgName: 'libssl3' }, { ...item, PkgName: 'openssl' }],
+  }] } }]);
+  assert.ok(data.summary.includes('3.0.18-1&#126;deb12u2<br>3.0.18-1&#126;deb12u2'));
+  assert.ok(data.summary.includes('3.0.19-1&#126;deb12u2<br>3.0.19-1&#126;deb12u2'));
+  assert.ok(!data.summary.includes('~deb12u2'));
+  assert.equal(data.values.finding_count, '2');
+});
