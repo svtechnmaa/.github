@@ -400,6 +400,8 @@ test('successful Trivy reports may omit Results or contain null', () => {
     assert.equal(data.values.gate_failed, 'false');
     assert.equal(data.values.finding_count, '0');
     assert.equal(data.values.notification_required, 'false');
+    assert.match(data.mail, /No findings in scanned targets/);
+    assert.doesNotMatch(data.mail, /No scan results received/);
   }
 });
 
@@ -498,12 +500,14 @@ test('Debian version tildes display literally in grouped Summary rows', () => {
   assert.equal(data.values.finding_count, '2');
 });
 
-test('Summary has a readable result and a commit URL resilient to public owner masking', () => {
+test('Summary commit and run URLs survive masking of a public repository owner', () => {
   const data = run([{ meta: { scan_ok: true, kind: 'image', target: 'app:1', commit_id: '123456789abcdef' },
     report: { SchemaVersion: 2, Results: [{ Secrets: [secret] }] } }]);
   assert.match(data.summary, /ACTION REQUIRED · Blocked by secrets/);
   assert.doesNotMatch(data.summary, /Scan gate:|Scan targets:|Targets with findings:/);
   const masked = data.summary.replaceAll('svtechnmaa', '***');
-  const link = masked.match(/https:\/\/github.com\/[^ )]+\/commit\/123456789abcdef/)[0];
-  assert.equal(decodeURI(link), 'https://github.com/svtechnmaa/svtech_report/commit/123456789abcdef');
+  const commitLink = masked.match(/https:\/\/github.com\/[^ )]+\/commit\/123456789abcdef/)[0];
+  const runLink = masked.match(/https:\/\/github.com\/[^ )]+\/actions\/runs\/123\/attempts\/1/)[0];
+  assert.equal(decodeURI(commitLink), 'https://github.com/svtechnmaa/svtech_report/commit/123456789abcdef');
+  assert.equal(decodeURI(runLink), 'https://github.com/svtechnmaa/svtech_report/actions/runs/123/attempts/1');
 });
