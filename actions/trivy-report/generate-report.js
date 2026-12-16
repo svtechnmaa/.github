@@ -334,7 +334,6 @@ const htmlBody = `<!doctype html><html lang="en"><head><meta charset="utf-8"></h
 ${exceptionSections}
 ${(affectedTargets.length ? affectedTargets : ['No scan results received']).map(target => `<p style="margin:7px 0;font-size:12px">${html(target)}</p>`).join('')}
 <p style="margin-top:24px"><a href="${html(runUrl)}" style="display:inline-block;padding:11px 16px;background:#0969da;color:#fff;text-decoration:none;font-weight:700;border-radius:6px">OPEN FULL GITHUB SUMMARY</a></p>
-<div style="font-size:11px"><a href="${html(runUrl)}">${html(runUrl)}</a></div>
 <p style="font-size:11px;color:#57606a">Secret values are never included in this email.</p>
 
 </body></html>`;

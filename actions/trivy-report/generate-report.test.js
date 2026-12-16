@@ -126,6 +126,7 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.match(data.summary, /actions\/runs\/123\/attempts\/2/);
   assert.match(data.mail, /OPEN FULL GITHUB SUMMARY: https:\/\/github\.com\/svtechnmaa\/svtech_report\/actions\/runs\/123\/attempts\/2/);
   assert.match(data.htmlMail, /href="https:\/\/github\.com\/svtechnmaa\/svtech_report\/actions\/runs\/123\/attempts\/2"/);
+  assert.equal(data.htmlMail.split('https://github.com/svtechnmaa/svtech_report/actions/runs/123/attempts/2').length - 1, 1);
   assert.match(data.htmlMail, /Run #123 · attempt 2/);
   assert.match(data.summary, /app:second/);
   assert.doesNotMatch(data.mail, /secret-rule/);
