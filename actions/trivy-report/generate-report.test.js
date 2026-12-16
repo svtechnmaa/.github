@@ -119,7 +119,7 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.equal(data.values.gate_failed, 'true');
   assert.equal(data.values.send_mail, 'true');
   assert.deepEqual(data.mailMetadata, {
-    subject: '[TRIVY][ACTION REQUIRED] svtechnmaa/svtech_report · 1 vulnerability, 1 secret',
+    subject: '[TRIVY][ACTION REQUIRED] svtechnmaa/svtech_report · 1 secret, 1 vulnerability',
     secret_count: 1,
   });
   assert.match(data.summary, /> \[!CAUTION\]/);
@@ -270,7 +270,7 @@ test('misconfiguration permission applies only to the scan with that policy', ()
     { meta: { kind: 'dockerfile', target: 'frontend/Dockerfile', scan_ok: true }, report: { SchemaVersion: 2, Results: [{ Misconfigurations: [misconfiguration] }] } },
   ]);
   assert.equal(data.values.gate_failed, 'true');
-  assert.match(data.summary, /\| VULNERABILITIES \| SECRETS \| MISCONFIGURATIONS \| SCAN ERRORS \|/);
+  assert.match(data.summary, /\| SECRETS \| VULNERABILITIES \| MISCONFIGURATIONS \| SCAN ERRORS \|/);
   assert.match(data.summary, /Misconfigurations: Allowed by exception/);
   assert.match(data.summary, /Misconfigurations: No exception/);
   assert.match(data.mail, /Misconfigurations allowed by exception/);
@@ -361,7 +361,7 @@ test('mixed scan reports distinguish allowed vulnerabilities from blocking misco
   ]);
   assert.equal(data.values.gate_failed, 'true');
   assert.match(data.summary, /ACTION REQUIRED · Blocked by misconfigurations and vulnerabilities/);
-  assert.match(data.summary, /\| 2 \| 0 \| 1 \| 0 \|/);
+  assert.match(data.summary, /\| 0 \| 2 \| 1 \| 0 \|/);
   assert.match(data.summary, /\| filesystem: backend \| 1 vulnerability · 1 misconfiguration \| Vulnerabilities: Allowed by exception<br>Misconfigurations: No exception \| Blocked by misconfigurations \|/);
   assert.match(data.summary, /\| image: frontend \| 1 vulnerability \| Vulnerabilities: No exception \| Blocked by vulnerabilities \|/);
   assert.match(data.mail, /Vulnerabilities allowed by exception/);
@@ -447,7 +447,9 @@ test('mail overview cards contain uppercase categories and counts only', () => {
   assert.match(cards, /SECRETS/);
   assert.match(cards, /MISCONFIGURATIONS/);
   assert.match(cards, /SCAN ERRORS/);
+  assert.ok(cards.indexOf('SECRETS') < cards.indexOf('VULNERABILITIES'));
   assert.equal((cards.match(/<td /g) || []).length, 4);
+  assert.ok(data.mail.indexOf('SECRETS:') < data.mail.indexOf('VULNERABILITIES:'));
   assert.doesNotMatch(cards, /Allowed|Always block|Pending upgrade|2027-03-25/);
   assert.equal(mailCardColor(data.htmlMail, 'VULNERABILITIES'), '#9a6700');
   assert.equal(mailCardColor(data.htmlMail, 'SECRETS'), '#24292f');

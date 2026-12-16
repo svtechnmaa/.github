@@ -174,8 +174,8 @@ else {
 }
 const highlightedScans = scans.filter((scan) => !scan.scanOk || scan.vulnerabilities.length + scan.secrets.length + scan.misconfigurations.length > 0);
 const categories = [
-  ['Vulnerabilities', totals.vulnerabilities, scans.some(scan => scan.vulnerabilities.length && (!scan.scanOk || !scan.allowVulnerabilities))],
   ['Secrets', totals.secrets, true],
+  ['Vulnerabilities', totals.vulnerabilities, scans.some(scan => scan.vulnerabilities.length && (!scan.scanOk || !scan.allowVulnerabilities))],
   ['Misconfigurations', totals.misconfigurations, scans.some(scan => scan.misconfigurations.length && (!scan.scanOk || !scan.allowMisconfigurations))],
   ['Scan errors', totals.failures, true],
 ];
@@ -305,8 +305,8 @@ const body = [
   `RUN ATTEMPT: ${runAttempt}`,
   '',
   'FINDINGS SUMMARY',
-  `VULNERABILITIES: ${totals.vulnerabilities}`,
   `SECRETS: ${totals.secrets}`,
+  `VULNERABILITIES: ${totals.vulnerabilities}`,
   `MISCONFIGURATIONS: ${totals.misconfigurations}`,
   `SCAN ERRORS: ${totals.failures}`,
   '',
