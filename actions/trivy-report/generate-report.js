@@ -289,10 +289,10 @@ if (secretRows.length) {
 }
 fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
 
-const affectedTargets = [...new Set(highlightedScans.map(scan => {
+const affectedTargets = [...new Map(highlightedScans.map(scan => {
   const kind = scan.kind === 'image' ? 'Image' : scan.kind === 'filesystem' ? 'Filesystem' : scan.kind === 'dockerfile' ? 'Dockerfile' : scan.kind;
-  return kind + ': ' + scan.target;
-}))];
+  return [JSON.stringify([kind, scan.target]), { kind, target: scan.target }];
+})).values()];
 const subjectCounts = categories.filter(([, count]) => count).map(([label, count]) => {
   const singular = { Vulnerabilities: 'vulnerability', Secrets: 'secret', Misconfigurations: 'misconfiguration', 'Scan errors': 'scan error' }[label];
   return `${count} ${count === 1 ? singular : label.toLowerCase()}`;
@@ -314,7 +314,7 @@ const body = [
   ...actions,
   '',
   ...[...exceptions.values()].flatMap(entry => [entry.title, ...(entry.reason ? ['Reason: ' + entry.reason] : []), '']),
-  ...(affectedTargets.length ? affectedTargets : ['No scan results received']),
+  ...(affectedTargets.length ? affectedTargets.map(({ kind, target }) => `${kind}: ${target}`) : ['No scan results received']),
   '',
   `OPEN FULL GITHUB SUMMARY: ${runUrl}`,
 ];
@@ -328,13 +328,16 @@ const cards = categories.map(([label, count, blocking]) => {
 const exceptionSections = [...exceptions.values()].map(entry =>
   `<div style="border-left:4px solid ${entry.expired ? '#cf222e' : '#bf8700'};padding:9px 12px;margin:12px 0;background:${entry.expired ? '#fff0ef' : '#fff8dc'}"><strong>${html(entry.title)}</strong>${entry.reason ? `<br>Reason: ${html(entry.reason)}` : ''}</div>`
 ).join('');
+const targetSection = affectedTargets.length
+  ? `<div style="border:1px solid #d0d7de;background:#f6f8fa;padding:11px 14px;margin:14px 0 18px"><div style="font-size:11px;font-weight:700;letter-spacing:.3px;color:#57606a">SCANNED TARGET${affectedTargets.length === 1 ? '' : 'S'}</div>${affectedTargets.map(({ kind, target }) => `<div style="font-size:15px;font-weight:700;color:#24292f;overflow-wrap:anywhere">${html(kind)} <span style="color:#57606a">·</span> ${html(target)}</div>`).join('')}</div>`
+  : '';
 const htmlBody = `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body style="font-family:Arial,sans-serif;color:#24292f;line-height:1.5;max-width:760px;margin:0 auto;padding:16px">
 <div style="border-left:6px solid ${accent};padding:12px 18px;background:#f6f8fa"><div style="font-size:11px;font-weight:700;color:#57606a">TRIVY SECURITY SCAN · ${html(repository)}</div><h1 style="font-size:23px;margin:4px 0;color:#24292f">${html(mailStatus)}</h1><div style="font-size:12px;color:#57606a">Run #${html(runId)} · attempt ${html(runAttempt)}${commitId ? ` · Commit <a href="${html(commitUrl)}">${commitId.slice(0, 7)}</a>` : ''}</div></div>
 <h2 style="font-size:14px;margin-top:22px">FINDINGS SUMMARY</h2>
 <table style="border-collapse:collapse;table-layout:fixed;width:100%"><tr>${cards}</tr></table>
 <div style="border-left:5px solid ${accent};padding:12px;margin:12px 0;background:${statusBackground}"><strong>${html(statusLabel)}</strong>${actions.map(action => `<div>${html(action)}</div>`).join('')}</div>
 ${exceptionSections}
-${(affectedTargets.length ? affectedTargets : ['No scan results received']).map(target => `<p style="margin:7px 0;font-size:12px">${html(target)}</p>`).join('')}
+${targetSection}
 <p style="margin-top:24px"><a href="${html(runUrl)}" style="display:inline-block;padding:11px 16px;background:#0969da;color:#fff;text-decoration:none;font-weight:700;border-radius:6px">OPEN FULL GITHUB SUMMARY</a></p>
 
 </body></html>`;

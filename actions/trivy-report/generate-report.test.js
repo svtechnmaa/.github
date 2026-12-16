@@ -143,7 +143,11 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.doesNotMatch(data.mail, /Scan targets:|Targets with findings:/);
   assert.match(data.mailMetadata.subject, /\[TRIVY\]\[ACTION REQUIRED\]/);
   assert.match(data.mail, /Vulnerabilities allowed by exception/);
-  assert.match(data.htmlMail, /Image: app:first/);
+  assert.match(data.htmlMail, /SCANNED TARGETS/);
+  assert.match(data.htmlMail, /Dockerfile <span[^>]*>·<\/span> \.\/Dockerfile/);
+  assert.match(data.htmlMail, /Image <span[^>]*>·<\/span> app:first/);
+  assert.doesNotMatch(data.htmlMail, /app:second/);
+  assert.equal(data.htmlMail.split('SCANNED TARGETS').length - 1, 1);
   assert.match(data.summary, /Blocked by secrets/);
   assert.match(data.mail, /Blocked by secrets/);
   assert.match(data.htmlMail, /Blocked by secrets/);
@@ -196,6 +200,8 @@ test('allowed misconfigurations remain visible without blocking the scan gate', 
   }]);
   assert.equal(data.values.gate_failed, 'false');
   assert.equal(mailCardColor(data.htmlMail, 'MISCONFIGURATIONS'), '#9a6700');
+  assert.match(data.htmlMail, /SCANNED TARGET<\/div><div style="font-size:15px;font-weight:700/);
+  assert.match(data.htmlMail, /Dockerfile <span[^>]*>·<\/span> Dockerfile/);
   assert.equal(data.values.send_mail, 'true');
   assert.match(data.mailMetadata.subject, /\[FINDINGS FOUND · CHECK PASSED\]/);
   assert.match(data.summary, /Misconfigurations: Allowed by exception/);
@@ -382,6 +388,8 @@ test('missing results do not produce a clean report', () => {
   assert.equal(data.values.send_mail, 'true');
   assert.match(data.summary, /SCAN FAILED · No results received/);
   assert.match(data.mail, /No scan results received/);
+  assert.match(data.htmlMail, /SCAN FAILED · No results received/);
+  assert.doesNotMatch(data.htmlMail, /SCANNED TARGET/);
 });
 
 test('successful Trivy reports may omit Results or contain null', () => {
@@ -467,7 +475,7 @@ test('compact mail shows one gate notice with actions and no repeated section he
   assert.match(data.htmlMail, /Rotate or revoke the credential/);
   assert.match(data.htmlMail, /Vulnerabilities allowed through 25\/03\/2027/);
   assert.match(data.htmlMail, /Reason: Pending upgrade/);
-  assert.match(data.htmlMail, /Image: app:1/);
+  assert.match(data.htmlMail, /Image <span[^>]*>·<\/span> app:1/);
   assert.doesNotMatch(data.htmlMail, /NEXT ACTION|AFFECTED TARGETS|REASON FOR TEMPORARY BYPASS|Secrets always block|SCAN GATE/);
   assert.equal(mailCardColor(data.htmlMail, 'VULNERABILITIES'), '#9a6700');
   assert.equal(mailCardColor(data.htmlMail, 'SECRETS'), '#c2410c');
