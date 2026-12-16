@@ -48,6 +48,15 @@ function run(scans, runAttempt = '1', trackIssues = false, sourceCommit = '') {
   return data;
 }
 
+function mailCardColor(htmlMail, label) {
+  const cards = htmlMail.slice(htmlMail.indexOf('<table'), htmlMail.indexOf('</table>'));
+  const cell = (cards.match(/<td\b[^>]*>[\s\S]*?<\/td>/g) || []).find((entry) => entry.includes(`>${label}</div>`));
+  assert.ok(cell, `Missing ${label} mail card`);
+  const color = cell.match(/font-size:22px;font-weight:700;color:(#[0-9a-f]{6})/i);
+  assert.ok(color, `Missing ${label} count color`);
+  return color[1];
+}
+
 const vulnerability = { VulnerabilityID: 'CVE-2026-1', PrimaryURL: 'https://example.com/CVE-2026-1', Severity: 'HIGH', PkgName: 'pkg', FixedVersion: '2.0' };
 const secret = { RuleID: 'secret-rule', Severity: 'HIGH', Title: 'Credential', StartLine: 4 };
 
@@ -162,6 +171,7 @@ test('scan errors remain blocking even when allow_vulnerabilities is true', () =
   assert.match(data.htmlMail, /SCAN FAILED/);
   assert.match(data.mail, /Finding counts may be incomplete/);
   assert.match(data.htmlMail, /Finding counts may be incomplete/);
+  assert.equal(mailCardColor(data.htmlMail, 'SCAN ERRORS'), '#c2410c');
 });
 
 test('allowed vulnerabilities do not block the scan gate', () => {
@@ -183,6 +193,7 @@ test('allowed misconfigurations remain visible without blocking the scan gate', 
     report: { SchemaVersion: 2, Results: [{ Misconfigurations: [misconfiguration] }] },
   }]);
   assert.equal(data.values.gate_failed, 'false');
+  assert.equal(mailCardColor(data.htmlMail, 'MISCONFIGURATIONS'), '#9a6700');
   assert.equal(data.values.send_mail, 'true');
   assert.match(data.mailMetadata.subject, /\[FINDINGS FOUND · CHECK PASSED\]/);
   assert.match(data.summary, /Misconfigurations: Allowed by exception/);
@@ -349,6 +360,8 @@ test('mixed scan reports distinguish allowed vulnerabilities from blocking misco
   assert.match(data.mail, /Blocked by misconfigurations and vulnerabilities/);
   assert.match(data.htmlMail, /Blocked by misconfigurations and vulnerabilities/);
   assert.match(data.mailMetadata.subject, /1 misconfiguration/);
+  assert.equal(mailCardColor(data.htmlMail, 'VULNERABILITIES'), '#c2410c');
+  assert.equal(mailCardColor(data.htmlMail, 'MISCONFIGURATIONS'), '#c2410c');
 });
 
 test('scan failures cannot present their vulnerability results as allowed', () => {
@@ -426,6 +439,10 @@ test('mail overview cards contain uppercase categories and counts only', () => {
   assert.match(cards, /SCAN ERRORS/);
   assert.equal((cards.match(/<td /g) || []).length, 4);
   assert.doesNotMatch(cards, /Allowed|Always block|Pending upgrade|2027-03-25/);
+  assert.equal(mailCardColor(data.htmlMail, 'VULNERABILITIES'), '#9a6700');
+  assert.equal(mailCardColor(data.htmlMail, 'SECRETS'), '#24292f');
+  assert.equal(mailCardColor(data.htmlMail, 'MISCONFIGURATIONS'), '#24292f');
+  assert.equal(mailCardColor(data.htmlMail, 'SCAN ERRORS'), '#24292f');
 });
 
 test('mail and Summary use day/month/year dates without a timezone suffix', () => {
@@ -450,6 +467,8 @@ test('compact mail shows one gate notice with actions and no repeated section he
   assert.match(data.htmlMail, /Reason: Pending upgrade/);
   assert.match(data.htmlMail, /Image: app:1/);
   assert.doesNotMatch(data.htmlMail, /NEXT ACTION|AFFECTED TARGETS|REASON FOR TEMPORARY BYPASS|Secrets always block|SCAN GATE/);
+  assert.equal(mailCardColor(data.htmlMail, 'VULNERABILITIES'), '#9a6700');
+  assert.equal(mailCardColor(data.htmlMail, 'SECRETS'), '#c2410c');
 });
 
 test('Debian version tildes display literally in grouped Summary rows', () => {

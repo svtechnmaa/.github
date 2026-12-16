@@ -174,10 +174,10 @@ else {
 }
 const highlightedScans = scans.filter((scan) => !scan.scanOk || scan.vulnerabilities.length + scan.secrets.length + scan.misconfigurations.length > 0);
 const categories = [
-  ['Vulnerabilities', totals.vulnerabilities],
-  ['Secrets', totals.secrets],
-  ['Misconfigurations', totals.misconfigurations],
-  ['Scan errors', totals.failures],
+  ['Vulnerabilities', totals.vulnerabilities, scans.some(scan => scan.vulnerabilities.length && (!scan.scanOk || !scan.allowVulnerabilities))],
+  ['Secrets', totals.secrets, true],
+  ['Misconfigurations', totals.misconfigurations, scans.some(scan => scan.misconfigurations.length && (!scan.scanOk || !scan.allowMisconfigurations))],
+  ['Scan errors', totals.failures, true],
 ];
 // Only describe exceptions for categories that actually produced findings.
 const exceptions = new Map();
@@ -322,7 +322,10 @@ const body = [
 fs.writeFileSync(mailTextPath, `${body.join('\n')}\n`);
 
 const statusBackground = totals.failures || gateFailed ? '#fff0ef' : totalFindings ? '#fff8dc' : '#eaf8ef';
-const cards = categories.map(([label, count]) => `<td width="25%" style="padding:9px 2px;border:1px solid #d0d7de;text-align:center;vertical-align:top"><div style="font-size:9px;font-weight:700;letter-spacing:-0.6px;white-space:nowrap;color:#57606a">${label.toUpperCase()}</div><div style="font-size:22px;font-weight:700;color:#24292f">${count}</div></td>`).join('');
+const cards = categories.map(([label, count, blocking]) => {
+  const countColor = !count ? '#24292f' : blocking ? '#c2410c' : '#9a6700';
+  return `<td width="25%" style="padding:9px 2px;border:1px solid #d0d7de;text-align:center;vertical-align:top"><div style="font-size:9px;font-weight:700;letter-spacing:-0.6px;white-space:nowrap;color:#57606a">${label.toUpperCase()}</div><div style="font-size:22px;font-weight:700;color:${countColor}">${count}</div></td>`;
+}).join('');
 const exceptionSections = [...exceptions.values()].map(entry =>
   `<div style="border-left:4px solid ${entry.expired ? '#cf222e' : '#bf8700'};padding:9px 12px;margin:12px 0;background:${entry.expired ? '#fff0ef' : '#fff8dc'}"><strong>${html(entry.title)}</strong>${entry.reason ? `<br>Reason: ${html(entry.reason)}` : ''}</div>`
 ).join('');
