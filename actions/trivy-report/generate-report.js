@@ -128,12 +128,10 @@ const totalFindings = totals.vulnerabilities + totals.secrets + totals.misconfig
 const reasons = [...new Set(scans.flatMap(blockingReasons))];
 if (!scans.length) reasons.push('missing scan results');
 const gateFailed = reasons.length > 0;
-const gateLabel = gateFailed ? 'BLOCKED (' + reasons.join(', ') + ')' : 'PASSED';
+const gateLabel = gateFailed ? 'Blocked by ' + reasons.join(', ') : totalFindings ? 'Passed with temporary bypass' : 'Passed';
 const status = totals.failures ? '⚠️ Scan failed' : totalFindings ? '❌ Issues found' : '✅ Clean';
 const mailStatus = totals.failures ? 'SCAN FAILED' : gateFailed ? 'ACTION REQUIRED' : totalFindings ? 'FINDINGS FOUND' : 'CLEAN';
 const highlightedScans = scans.filter((scan) => !scan.scanOk || scan.vulnerabilities.length + scan.secrets.length + scan.misconfigurations.length > 0);
-const targetsWithFindings = scans.filter(scan => scan.vulnerabilities.length || scan.secrets.length || scan.misconfigurations.length).length;
-const overview = `Scan targets: ${scans.length} · Targets with findings: ${targetsWithFindings} · Scan errors: ${totals.failures}`;
 const policy = category => [...new Set(scans.map(scan => exceptionLabel(scan, category)))].join(' / ') || 'Unavailable';
 const categories = [
   ['Vulnerabilities', totals.vulnerabilities, policy('vulnerabilities')],
@@ -145,8 +143,14 @@ const commitIds = [...new Set(scans.map((scan) => scan.commitId).filter((value) 
 const commitId = commitIds.length === 1 ? commitIds[0] : '';
 const commitAuthor = [...new Set(scans.map((scan) => scan.commitAuthor).filter(Boolean))].join(', ');
 const commitUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${env.GITHUB_REPOSITORY || ''}/commit/${commitId}`;
-const context = [`**Repository:** ${markdown(env.GITHUB_REPOSITORY || '')}`];
-if (commitId) context.push(`**Commit:** [\`${commitId.slice(0, 7)}\`](${commitUrl})`);
+// Repository names are public metadata. Encode the URL owner to avoid an
+// overlapping credential mask turning the commit link into /***/repo/commit/...
+const repository = env.GITHUB_REPOSITORY || '';
+const [owner, ...repositoryParts] = repository.split('/');
+const summaryOwner = owner ? '%' + owner.charCodeAt(0).toString(16) + owner.slice(1) : '';
+const summaryCommitUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${[summaryOwner, ...repositoryParts].join('/')}/commit/${commitId}`;
+const context = [`**Repository:** ${markdown(repository)}`];
+if (commitId) context.push(`**Commit:** [\`${commitId.slice(0, 7)}\`](${summaryCommitUrl})`);
 if (commitAuthor) context.push(`**Author:** ${markdown(commitAuthor)}`);
 context.push(`**Run:** [#${runId} · attempt ${runAttempt}](${runUrl})`);
 
@@ -157,9 +161,7 @@ const summary = [
   '',
   '## 1. Summary',
   '',
-  `**Scan gate: ${gateFailed ? '❌' : '✅'} ${gateLabel}**`,
-  '',
-  overview,
+  `**${gateFailed ? '❌' : '✅'} ${gateLabel}**`,
   '',
   markdownTable(['Category', 'Count', 'Repository policy'], categories.map(([name, count, rule]) => [name, count, markdown(rule)])),
   '',

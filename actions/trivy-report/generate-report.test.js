@@ -114,7 +114,7 @@ test('combines repeated scans and records secret count for downstream mail', () 
     secret_count: 1,
   });
   assert.match(data.summary, /## 1\. Summary/);
-  assert.match(data.summary, /Commit:\*\* \[`1234567`\]\(https:\/\/github\.com\/svtechnmaa\/svtech_report\/commit\/123456789abcdef\)/);
+  assert.match(data.summary, /Commit:\*\* \[`1234567`\]\(https:\/\/github\.com\/%73vtechnmaa\/svtech_report\/commit\/123456789abcdef\)/);
   assert.match(data.summary, /## 2\. Scanned targets/);
   assert.match(data.summary, /## 3\. Findings/);
   assert.match(data.summary, /\[CVE-2026-1\]\(https:\/\/example\.com\/CVE-2026-1\)/);
@@ -335,7 +335,7 @@ test('mixed scan reports distinguish allowed vulnerabilities from blocking misco
     { meta: { kind: 'image', target: 'frontend', allow_vulnerabilities: false, scan_ok: true }, report: { SchemaVersion: 2, Results: [{ Vulnerabilities: [vulnerability] }] } },
   ]);
   assert.equal(data.values.gate_failed, 'true');
-  assert.match(data.summary, /Scan gate: ❌ BLOCKED/);
+  assert.match(data.summary, /❌ Blocked by/);
   assert.match(data.summary, /\| Vulnerabilities \| 2 \|/);
   assert.match(data.summary, /\| Misconfigurations \| 1 \|/);
   assert.match(data.summary, /\| backend \| Allowed \| Blocking by default \| 1 \|/);
@@ -454,4 +454,14 @@ test('Debian version tildes display literally in grouped Summary rows', () => {
   assert.ok(data.summary.includes('3.0.19-1&#126;deb12u2<br>3.0.19-1&#126;deb12u2'));
   assert.ok(!data.summary.includes('~deb12u2'));
   assert.equal(data.values.finding_count, '2');
+});
+
+test('Summary has a readable result and a commit URL resilient to public owner masking', () => {
+  const data = run([{ meta: { scan_ok: true, kind: 'image', target: 'app:1', commit_id: '123456789abcdef' },
+    report: { SchemaVersion: 2, Results: [{ Secrets: [secret] }] } }]);
+  assert.match(data.summary, /❌ Blocked by secrets/);
+  assert.doesNotMatch(data.summary, /Scan gate:|Scan targets:|Targets with findings:/);
+  const masked = data.summary.replaceAll('svtechnmaa', '***');
+  const link = masked.match(/https:\/\/github.com\/[^ )]+\/commit\/123456789abcdef/)[0];
+  assert.equal(decodeURI(link), 'https://github.com/svtechnmaa/svtech_report/commit/123456789abcdef');
 });
