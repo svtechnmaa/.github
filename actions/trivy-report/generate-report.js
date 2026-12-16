@@ -39,25 +39,25 @@ function displayDate(value) {
 
 function exceptionLabel(scan, category) {
   const detail = scan.exceptionDetails?.[category];
-  if (detail?.status === 'expired') return `Exception expired after ${displayDate(detail.expires_at)}`;
-  if (detail?.status === 'active') return `Allowed through ${displayDate(detail.expires_at)}`;
+  if (detail?.status === 'expired') return `Blocks (exception expired after ${displayDate(detail.expires_at)})`;
+  if (detail?.status === 'active') return `Bypassed until ${displayDate(detail.expires_at)}`;
   const allowed = category === 'vulnerabilities' ? scan.allowVulnerabilities : scan.allowMisconfigurations;
-  return allowed ? 'Allowed by exception' : 'No exception';
+  return allowed ? 'Bypassed by exception' : 'Blocks (no exception)';
 }
 
 function scanPolicy(scan) {
-  if (!scan.scanOk) return 'Not evaluated · scan failed';
+  if (!scan.scanOk) return '**Not evaluated · scan failed**';
   const policies = [];
-  if (scan.vulnerabilities.length) policies.push(`Vulnerabilities: ${exceptionLabel(scan, 'vulnerabilities')}`);
-  if (scan.misconfigurations.length) policies.push(`Misconfigurations: ${exceptionLabel(scan, 'misconfigurations')}`);
-  if (scan.secrets.length) policies.push('Secrets always block');
-  return policies.length ? policies.map(markdown).join('<br>') : '—';
+  if (scan.secrets.length) policies.push('Secrets: **Always blocks**');
+  if (scan.vulnerabilities.length) policies.push(`Vulnerabilities: **${markdown(exceptionLabel(scan, 'vulnerabilities'))}**`);
+  if (scan.misconfigurations.length) policies.push(`Misconfigurations: **${markdown(exceptionLabel(scan, 'misconfigurations'))}**`);
+  return policies.length ? policies.join('<br>') : '—';
 }
 
 function findingCounts(scan) {
   const counts = [
-    [scan.vulnerabilities.length, 'vulnerability', 'vulnerabilities'],
     [scan.secrets.length, 'secret', 'secrets'],
+    [scan.vulnerabilities.length, 'vulnerability', 'vulnerabilities'],
     [scan.misconfigurations.length, 'misconfiguration', 'misconfigurations'],
     [scan.scanOk ? 0 : 1, 'scan error', 'scan errors'],
   ];
@@ -237,7 +237,7 @@ summary.push(
   '## Scanned targets',
   '',
 );
-if (scans.length) summary.push(markdownTable(['Target', 'Findings', 'Policy', 'Result'], scans.map(scan => [
+if (scans.length) summary.push(markdownTable(['Target', 'Findings', 'Finding policy', 'Result'], scans.map(scan => [
   `${markdown(scan.kind)}: ${markdown(scan.target)}`, findingCounts(scan), scanPolicy(scan), markdown(scanResult(scan)),
 ])));
 else summary.push('No scan results were received.', '');
