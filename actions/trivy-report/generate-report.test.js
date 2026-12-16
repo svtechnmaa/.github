@@ -149,6 +149,8 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.match(data.htmlMail, /Blocked by secrets/);
   assert.doesNotMatch(data.htmlMail, /IGNORE_FINDING/);
   assert.match(data.htmlMail, /OPEN FULL GITHUB SUMMARY/);
+  assert.doesNotMatch(data.mail, /Secret values are never included/);
+  assert.doesNotMatch(data.htmlMail, /Secret values are never included/);
   assert.doesNotMatch(data.htmlMail, /secret-rule/);
 });
 
