@@ -28,8 +28,9 @@ function blockingReasons(scan) {
 
 function scanResult(scan) {
   const reasons = blockingReasons(scan);
-  if (reasons.length) return 'BLOCKED: ' + reasons.join(', ');
-  return scan.vulnerabilities.length || scan.misconfigurations.length ? 'REVIEW REQUIRED — NOT BLOCKING' : 'Clean';
+  if (!scan.scanOk) return 'Scan failed';
+  if (reasons.length) return 'Blocked by ' + reasons.join(', ');
+  return scan.vulnerabilities.length || scan.misconfigurations.length ? 'Allowed by exception' : 'Clean';
 }
 
 function displayDate(value) {
@@ -38,10 +39,34 @@ function displayDate(value) {
 
 function exceptionLabel(scan, category) {
   const detail = scan.exceptionDetails?.[category];
-  if (detail?.status === 'expired') return `Expired after ${displayDate(detail.expires_at)}: ${detail.description}`;
-  if (detail?.status === 'active') return `Allowed through ${displayDate(detail.expires_at)}: ${detail.description}`;
+  if (detail?.status === 'expired') return `Exception expired after ${displayDate(detail.expires_at)}`;
+  if (detail?.status === 'active') return `Allowed through ${displayDate(detail.expires_at)}`;
   const allowed = category === 'vulnerabilities' ? scan.allowVulnerabilities : scan.allowMisconfigurations;
-  return allowed ? 'Allowed' : 'Blocking by default';
+  return allowed ? 'Allowed by exception' : 'No exception';
+}
+
+function scanPolicy(scan) {
+  if (!scan.scanOk) return 'Not evaluated · scan failed';
+  const policies = [];
+  if (scan.vulnerabilities.length) policies.push(`Vulnerabilities: ${exceptionLabel(scan, 'vulnerabilities')}`);
+  if (scan.misconfigurations.length) policies.push(`Misconfigurations: ${exceptionLabel(scan, 'misconfigurations')}`);
+  if (scan.secrets.length) policies.push('Secrets always block');
+  return policies.length ? policies.map(markdown).join('<br>') : '—';
+}
+
+function findingCounts(scan) {
+  const counts = [
+    [scan.vulnerabilities.length, 'vulnerability', 'vulnerabilities'],
+    [scan.secrets.length, 'secret', 'secrets'],
+    [scan.misconfigurations.length, 'misconfiguration', 'misconfigurations'],
+    [scan.scanOk ? 0 : 1, 'scan error', 'scan errors'],
+  ];
+  return counts.filter(([count]) => count).map(([count, singular, plural]) => `${count} ${count === 1 ? singular : plural}`).join(' · ') || '0 findings';
+}
+
+function humanList(items) {
+  if (items.length < 2) return items.join('');
+  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
 
 function clean(value) {
@@ -128,17 +153,51 @@ const totalFindings = totals.vulnerabilities + totals.secrets + totals.misconfig
 const reasons = [...new Set(scans.flatMap(blockingReasons))];
 if (!scans.length) reasons.push('missing scan results');
 const gateFailed = reasons.length > 0;
-const gateLabel = gateFailed ? 'Blocked by ' + reasons.join(', ') : totalFindings ? 'Passed with temporary bypass' : 'Passed';
-const status = totals.failures ? '⚠️ Scan failed' : totalFindings ? '❌ Issues found' : '✅ Clean';
-const mailStatus = totals.failures ? 'SCAN FAILED' : gateFailed ? 'ACTION REQUIRED' : totalFindings ? 'FINDINGS FOUND' : 'CLEAN';
+const statusLabel = totals.failures ? scans.length ? 'SCAN FAILED · Results incomplete' : 'SCAN FAILED · No results received'
+  : gateFailed ? `ACTION REQUIRED · Blocked by ${humanList(reasons)}`
+    : totalFindings ? 'PASSED · Findings allowed by a temporary exception' : 'PASSED · No findings';
+const mailStatus = totals.failures ? 'SCAN FAILED' : gateFailed ? 'ACTION REQUIRED' : totalFindings ? 'FINDINGS FOUND · CHECK PASSED' : 'CLEAN';
+const accent = totals.failures || gateFailed ? '#cf222e' : totalFindings ? '#9a6700' : '#1a7f37';
+const alertType = totals.failures || gateFailed ? 'CAUTION' : totalFindings ? 'WARNING' : 'TIP';
+const actions = [];
+if (!scans.length) actions.push('Check the scan steps and artifact transfer, then rerun the workflow.');
+else {
+  if (totals.failures) {
+    if (reasons.length > 1) actions.push(`Blocked by ${humanList(reasons)}.`);
+    actions.push('Check the failed scan logs and rerun. Finding counts may be incomplete.');
+  }
+  if (totals.secrets) actions.push('Rotate or revoke the credential, remove it from source, then rerun.');
+  if (scans.some(scan => scan.vulnerabilities.length && !scan.allowVulnerabilities)) actions.push('Upgrade affected packages or rebuild from a patched base image.');
+  if (scans.some(scan => scan.misconfigurations.length && !scan.allowMisconfigurations)) actions.push('Fix the reported configuration issues.');
+  if (!gateFailed && totalFindings) actions.push('Review and fix the findings before the exception expires.');
+  if (!gateFailed && !totalFindings) actions.push('No action needed. All collected scans completed successfully.');
+}
 const highlightedScans = scans.filter((scan) => !scan.scanOk || scan.vulnerabilities.length + scan.secrets.length + scan.misconfigurations.length > 0);
-const policy = category => [...new Set(scans.map(scan => exceptionLabel(scan, category)))].join(' / ') || 'Unavailable';
 const categories = [
-  ['Vulnerabilities', totals.vulnerabilities, policy('vulnerabilities')],
-  ['Secrets', totals.secrets, 'Always block'],
-  ['Misconfigurations', totals.misconfigurations, policy('misconfigurations')],
-  ['Scan errors', totals.failures, 'Always block'],
+  ['Vulnerabilities', totals.vulnerabilities],
+  ['Secrets', totals.secrets],
+  ['Misconfigurations', totals.misconfigurations],
+  ['Scan errors', totals.failures],
 ];
+// Only describe exceptions for categories that actually produced findings.
+const exceptions = new Map();
+for (const scan of scans) {
+  if (!scan.scanOk) continue;
+  for (const [category, label, singular, allowed] of [
+    ['vulnerabilities', 'Vulnerabilities', 'Vulnerability', scan.allowVulnerabilities],
+    ['misconfigurations', 'Misconfigurations', 'Misconfiguration', scan.allowMisconfigurations],
+  ]) {
+    if (!scan[category].length) continue;
+    const detail = scan.exceptionDetails?.[category];
+    const expired = detail?.status === 'expired';
+    if (!expired && !allowed) continue;
+    const title = expired
+      ? `${singular} exception expired after ${displayDate(detail.expires_at)}`
+      : `${label} allowed${detail?.expires_at ? ' through ' + displayDate(detail.expires_at) : ' by exception'}`;
+    const reason = detail?.description || '';
+    exceptions.set(JSON.stringify([title, reason]), { title, reason, expired });
+  }
+}
 const commitIds = [...new Set(scans.map((scan) => scan.commitId).filter((value) => /^[0-9a-f]{7,40}$/i.test(value)))];
 const commitId = commitIds.length === 1 ? commitIds[0] : '';
 const commitAuthor = [...new Set(scans.map((scan) => scan.commitAuthor).filter(Boolean))].join(', ');
@@ -155,26 +214,35 @@ if (commitAuthor) context.push(`**Author:** ${markdown(commitAuthor)}`);
 context.push(`**Run:** [#${runId} · attempt ${runAttempt}](${runUrl})`);
 
 const summary = [
-  `# 🔍 Trivy — ${status}`,
+  `# 🔍 Trivy · ${statusLabel}`,
   '',
   context.join(' · '),
   '',
-  '## 1. Summary',
+  `> [!${alertType}]`,
+  `> **${statusLabel}**`,
+  ...actions.map(action => `> - ${markdown(action)}`),
   '',
-  `**${gateFailed ? '❌' : '✅'} ${gateLabel}**`,
+  '## Findings summary',
   '',
-  markdownTable(['Category', 'Count', 'Repository policy'], categories.map(([name, count, rule]) => [name, count, markdown(rule)])),
+  markdownTable(categories.map(([name]) => name.toUpperCase()), [categories.map(([, count]) => count)]),
   '',
-  '## 2. Scanned targets',
-  '',
-  markdownTable(['Type', 'Target', 'Vulnerability policy', 'Misconfiguration policy', 'Vulnerabilities', 'Secrets (blocking)', 'Misconfigurations', 'Result'], scans.map((scan) => {
-    const result = scanResult(scan);
-    return [markdown(scan.kind), markdown(scan.target), markdown(exceptionLabel(scan, 'vulnerabilities')), markdown(exceptionLabel(scan, 'misconfigurations')), scan.vulnerabilities.length, scan.secrets.length, scan.misconfigurations.length, result];
-  })),
 ];
-if (!scans.length) summary.push('No scan results were collected. Check the scan steps.', '');
+const activeExceptions = [...exceptions.values()].filter(entry => !entry.expired);
+const expiredExceptions = [...exceptions.values()].filter(entry => entry.expired);
+for (const [entries, type] of [[activeExceptions, 'WARNING'], [expiredExceptions, 'CAUTION']]) {
+  if (!entries.length) continue;
+  summary.push(`> [!${type}]`, ...entries.map(entry => `> **${markdown(entry.title)}**${entry.reason ? ` · Reason: ${markdown(entry.reason)}` : ''}`), '');
+}
+summary.push(
+  '## Scanned targets',
+  '',
+);
+if (scans.length) summary.push(markdownTable(['Target', 'Findings', 'Policy', 'Result'], scans.map(scan => [
+  `${markdown(scan.kind)}: ${markdown(scan.target)}`, findingCounts(scan), scanPolicy(scan), markdown(scanResult(scan)),
+])));
+else summary.push('No scan results were received.', '');
 
-if (totalFindings > 0) summary.push('## 3. Findings', '');
+if (totalFindings > 0) summary.push('## Finding details', '');
 const cveGroups = new Map();
 for (const scan of scans) {
   for (const finding of scan.vulnerabilities) {
@@ -190,7 +258,7 @@ if (cveGroups.size) {
     const severity = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].find(level => group.some(({ finding }) => finding.Severity === level)) || 'UNKNOWN';
     const affected = new Map();
     for (const { scan, finding } of group) {
-      const fields = [scan.target, finding.PkgName, finding.InstalledVersion, finding.FixedVersion, finding.PkgPath || finding.target];
+      const fields = [finding.PkgName, finding.InstalledVersion, finding.FixedVersion, scan.target, finding.PkgPath || finding.target];
       const key = JSON.stringify([finding.ecosystem, ...fields]);
       affected.set(key, fields);
     }
@@ -200,74 +268,41 @@ if (cveGroups.size) {
       ...[0, 1, 2, 3, 4].map(column => entries.map(fields => markdown(fields[column])).join('<br>')),
     ];
   });
-  summary.push(`### 🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory IDs · ${totals.vulnerabilities} findings)`, '',
-    markdownTable(['CVE / advisory', 'Severity', 'Scan target', 'Package', 'Installed', 'Fixed in', 'File / layer'], rows));
+  summary.push(`### 🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`, '',
+    markdownTable(['CVE / advisory', 'Severity', 'Affected package', 'Installed', 'Fixed in', 'Target', 'Location'], rows));
 }
 const misconfigurationRows = scans.flatMap((scan) => scan.misconfigurations.map((finding) => [
   markdown(scan.target), markdown(finding.Severity), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
   markdown(finding.Title), markdown(finding.target), markdown(finding.CauseMetadata?.StartLine), markdown(finding.Resolution),
 ]));
 if (misconfigurationRows.length) {
-  summary.push(`### ⚙️ Misconfigurations (${misconfigurationRows.length})`, '', `<details><summary>View all ${misconfigurationRows.length} misconfiguration finding(s)</summary>`, '',
-    markdownTable(['Scan target', 'Severity', 'Rule', 'Title', 'File', 'Line', 'Resolution'], misconfigurationRows), '</details>', '');
+  summary.push(`### ⚙️ Misconfigurations (${misconfigurationRows.length})`, '',
+    markdownTable(['Scan target', 'Severity', 'Rule', 'Title', 'File', 'Line', 'Resolution'], misconfigurationRows));
 }
 const secretRows = scans.flatMap((scan) => scan.secrets.map((finding) => [
   markdown(scan.target), markdown(finding.Severity), markdown(finding.RuleID), markdown(finding.Title),
   markdown(finding.target), markdown(finding.StartLine),
 ]));
 if (secretRows.length) {
-  summary.push(`### 🔑 Secrets (${secretRows.length})`, '', `<details><summary>View all ${secretRows.length} secret finding(s)</summary>`, '',
-    markdownTable(['Scan target', 'Severity', 'Rule', 'Title', 'File', 'Line'], secretRows), '</details>', '');
+  summary.push(`### 🔑 Secrets (${secretRows.length})`, '',
+    markdownTable(['Scan target', 'Severity', 'Rule', 'Title', 'File', 'Line'], secretRows));
 }
-if (totalFindings > 0 || totals.failures > 0) {
-  summary.push(`## ${totalFindings > 0 ? '4' : '3'}. Next actions`, '');
-  const actions = [];
-  if (totals.failures) actions.push('Fix the failed scan(s) and rerun before relying on this report.');
-  if (totals.secrets) actions.push('Rotate or revoke exposed credentials, remove them from source, and move them to a secret store.');
-  if (totals.vulnerabilities) actions.push('Update affected packages to the **Fixed in** version or rebuild from a patched base image.');
-  if (totals.misconfigurations) actions.push('Apply the reported **Resolution** to the affected file and line.');
-  summary.push(...actions.map((action, index) => `${index + 1}. ${action}`), '');
-
-}
-if (totals.secrets) summary.push('**Secrets always block the Trivy scan gate.**', '');
 fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
 
-// Only describe exceptions for categories that actually produced findings.
-const exceptions = new Map();
-for (const scan of scans) {
-  for (const [category, label, allowed] of [
-    ['vulnerabilities', 'Vulnerabilities', scan.allowVulnerabilities],
-    ['misconfigurations', 'Misconfigurations', scan.allowMisconfigurations],
-  ]) {
-    if (!scan[category].length) continue;
-    const detail = scan.exceptionDetails?.[category];
-    const expired = detail?.status === 'expired';
-    if (!expired && !allowed) continue;
-    const title = expired
-      ? label + ' bypass expired after ' + displayDate(detail.expires_at)
-      : label + ' bypassed' + (detail?.expires_at ? ' until ' + displayDate(detail.expires_at) : '');
-    const reason = detail?.description || '';
-    exceptions.set(JSON.stringify([title, reason]), { title, reason, expired });
-  }
-}
 const affectedTargets = [...new Set(highlightedScans.map(scan => {
   const kind = scan.kind === 'image' ? 'Image' : scan.kind === 'filesystem' ? 'Filesystem' : scan.kind === 'dockerfile' ? 'Dockerfile' : scan.kind;
   return kind + ': ' + scan.target;
 }))];
-const mailGate = gateFailed ? 'BLOCKED BY ' + reasons.join(', ').toUpperCase()
-  : totalFindings ? 'PASSED WITH TEMPORARY BYPASS' : 'PASSED';
-const nextActions = [];
-if (totals.failures) nextActions.push('Check scan logs, fix the error and rerun. Finding counts may be incomplete.');
-if (totals.secrets) nextActions.push('Remove exposed secrets and rotate or revoke the credentials.');
-if (scans.some(scan => scan.vulnerabilities.length && !scan.allowVulnerabilities)) nextActions.push('Upgrade affected packages or rebuild from a patched base image.');
-if (scans.some(scan => scan.misconfigurations.length && !scan.allowMisconfigurations)) nextActions.push('Fix the reported configuration issues.');
-if (!gateFailed && totalFindings) nextActions.push('Review and fix findings before the bypass expires.');
+const subjectCounts = categories.filter(([, count]) => count).map(([label, count]) => {
+  const singular = { Vulnerabilities: 'vulnerability', Secrets: 'secret', Misconfigurations: 'misconfiguration', 'Scan errors': 'scan error' }[label];
+  return `${count} ${count === 1 ? singular : label.toLowerCase()}`;
+}).join(', ') || 'no findings';
 
 const body = [
-  `TRIVY SCAN — ${mailStatus}`,
+  `TRIVY SCAN · ${mailStatus}`,
   `REPOSITORY: ${env.GITHUB_REPOSITORY || ''}`,
   ...(commitId ? [`COMMIT: ${commitUrl}`] : []),
-  `FULL REPORT (ATTEMPT ${runAttempt}): ${runUrl}`,
+  `RUN ATTEMPT: ${runAttempt}`,
   '',
   'FINDINGS SUMMARY',
   `VULNERABILITIES: ${totals.vulnerabilities}`,
@@ -275,30 +310,32 @@ const body = [
   `MISCONFIGURATIONS: ${totals.misconfigurations}`,
   `SCAN ERRORS: ${totals.failures}`,
   '',
-  mailGate,
-  ...nextActions,
+  statusLabel,
+  ...actions,
   '',
   ...[...exceptions.values()].flatMap(entry => [entry.title, ...(entry.reason ? ['Reason: ' + entry.reason] : []), '']),
-  ...affectedTargets,
+  ...(affectedTargets.length ? affectedTargets : ['No scan results received']),
   '',
-  'Open the workflow run Summary for CVEs, affected packages, fixed versions, files, and remediation details.',
+  `OPEN FULL GITHUB SUMMARY: ${runUrl}`,
   'Secret values are never included in this email.',
 ];
 fs.writeFileSync(mailTextPath, `${body.join('\n')}\n`);
 
-const accent = totals.failures ? '#b42318' : gateFailed ? '#c2410c' : totalFindings ? '#9a6700' : '#1a7f37';
-const cards = categories.map(([label, count]) => `<td style="padding:12px;border:1px solid #d0d7de;text-align:center"><div style="font-size:12px;font-weight:700;color:#57606a">${label.toUpperCase()}</div><div style="font-size:26px;font-weight:700;color:${count ? accent : '#24292f'}">${count}</div></td>`).join('');
+const statusBackground = totals.failures || gateFailed ? '#fff0ef' : totalFindings ? '#fff8dc' : '#eaf8ef';
+const cards = categories.map(([label, count]) => `<td width="25%" style="padding:9px 2px;border:1px solid #d0d7de;text-align:center;vertical-align:top"><div style="font-size:9px;font-weight:700;letter-spacing:-0.6px;white-space:nowrap;color:#57606a">${label.toUpperCase()}</div><div style="font-size:22px;font-weight:700;color:#24292f">${count}</div></td>`).join('');
 const exceptionSections = [...exceptions.values()].map(entry =>
-  `<div style="padding:12px;margin:12px 0;background:${entry.expired ? '#ffebe9' : '#fff8c5'}"><strong>${html(entry.title)}</strong>${entry.reason ? `<br>Reason: ${html(entry.reason)}` : ''}</div>`
+  `<div style="border-left:4px solid ${entry.expired ? '#cf222e' : '#bf8700'};padding:9px 12px;margin:12px 0;background:${entry.expired ? '#fff0ef' : '#fff8dc'}"><strong>${html(entry.title)}</strong>${entry.reason ? `<br>Reason: ${html(entry.reason)}` : ''}</div>`
 ).join('');
-const htmlBody = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#24292f;line-height:1.5;max-width:760px;margin:0 auto;padding:24px">
-<div style="border-left:6px solid ${accent};padding:12px 18px;background:#f6f8fa"><div style="font-size:12px;font-weight:700;color:${accent}">TRIVY SECURITY SCAN</div><h1 style="font-size:24px;margin:4px 0;color:${accent}">${mailStatus}</h1><div><strong>Repository:</strong> ${html(env.GITHUB_REPOSITORY || '')}</div><div><strong>Run attempt:</strong> ${html(runAttempt)}</div>${commitId ? `<div><strong>Commit:</strong> <a href="${html(commitUrl)}">${commitId.slice(0, 7)}</a></div>` : ''}</div>
-<h2 style="font-size:17px;margin-top:28px">FINDINGS SUMMARY</h2>
-<table style="border-collapse:collapse;width:100%"><tr>${cards}</tr></table>
-<div style="padding:12px;margin:12px 0;background:${gateFailed ? '#ffebe9' : '#fff8c5'}"><strong>${html(mailGate)}</strong>${nextActions.length ? '<br>' + nextActions.map(html).join('<br>') : ''}</div>
+const htmlBody = `<!doctype html><html lang="en"><head><meta charset="utf-8"></head><body style="font-family:Arial,sans-serif;color:#24292f;line-height:1.5;max-width:760px;margin:0 auto;padding:16px">
+<div style="border-left:6px solid ${accent};padding:12px 18px;background:#f6f8fa"><div style="font-size:11px;font-weight:700;color:#57606a">TRIVY SECURITY SCAN · ${html(repository)}</div><h1 style="font-size:23px;margin:4px 0;color:#24292f">${html(mailStatus)}</h1><div style="font-size:12px;color:#57606a">Run #${html(runId)} · attempt ${html(runAttempt)}${commitId ? ` · Commit <a href="${html(commitUrl)}">${commitId.slice(0, 7)}</a>` : ''}</div></div>
+<h2 style="font-size:14px;margin-top:22px">FINDINGS SUMMARY</h2>
+<table style="border-collapse:collapse;table-layout:fixed;width:100%"><tr>${cards}</tr></table>
+<div style="border-left:5px solid ${accent};padding:12px;margin:12px 0;background:${statusBackground}"><strong>${html(statusLabel)}</strong>${actions.map(action => `<div>${html(action)}</div>`).join('')}</div>
 ${exceptionSections}
-${affectedTargets.map(target => `<p>${html(target)}</p>`).join('')}
-<p style="margin-top:28px"><a href="${html(runUrl)}" style="display:inline-block;padding:12px 18px;background:#0969da;color:#fff;text-decoration:none;font-weight:700;border-radius:6px">OPEN FULL GITHUB SUMMARY</a></p>
+${(affectedTargets.length ? affectedTargets : ['No scan results received']).map(target => `<p style="margin:7px 0;font-size:12px">${html(target)}</p>`).join('')}
+<p style="margin-top:24px"><a href="${html(runUrl)}" style="display:inline-block;padding:11px 16px;background:#0969da;color:#fff;text-decoration:none;font-weight:700;border-radius:6px">OPEN FULL GITHUB SUMMARY</a></p>
+<div style="font-size:11px"><a href="${html(runUrl)}">${html(runUrl)}</a></div>
+<p style="font-size:11px;color:#57606a">Secret values are never included in this email.</p>
 
 </body></html>`;
 fs.writeFileSync(mailHtmlPath, htmlBody);
@@ -313,7 +350,7 @@ const outputs = {
   notification_artifact_name: `trivy-mail-${runId}-${runAttempt}-${env.GITHUB_JOB || 'job'}`,
 };
 fs.writeFileSync(mailDetailsPath, JSON.stringify({
-  subject: `[TRIVY][${mailStatus}] ${totals.vulnerabilities} vulns, ${totals.misconfigurations} misconfigs, ${totals.secrets} secrets — ${env.GITHUB_REPOSITORY || 'repository'}`,
+  subject: `[TRIVY][${mailStatus}] ${env.GITHUB_REPOSITORY || 'repository'} · ${subjectCounts}`,
   secret_count: totals.secrets,
 }, null, 2));
 if (trackIgnoredVulnerabilities && !gateFailed) {
