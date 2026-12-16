@@ -44,11 +44,7 @@ The calling workflow passes one organization variable as `finding_policy: ${{ va
 
 The exception applies through the named date in `Asia/Ho_Chi_Minh`; it blocks again from 00:00 on the following day. An absent repository or category blocks by default. The selected repository's entry must contain only the two category names above; each present category requires a real `YYYY-MM-DD` date and a nonempty description. Invalid entries fail policy evaluation. Expired exceptions remain visible in the Summary and email when findings exist. Updating the variable does not rerun existing PR checks.
 
-The Summary and email distinguish allowed and blocking findings, show each
-target's policy, and label every finding's gate decision in the detailed Summary.
-The scan gate can remain blocked by other findings even when
-some findings are allowed. The email subject includes misconfiguration
-counts as well as vulnerability and secret counts.
+The Summary and email show the gate result, four category counts, applicable exceptions and the actions to take. The Summary keeps scanned targets in a four-column table and lists one row per CVE/advisory ID; its separate columns preserve the association between affected packages, installed versions, reported fixes, targets and locations. Misconfigurations and secrets use detail tables without exposing secret values. The email keeps the four category counts on one row, groups scanned targets in a compact panel, and links to the specific run attempt. A passing scan with allowed findings says `PASSED · Findings allowed by a temporary exception` in the Summary and `FINDINGS FOUND · CHECK PASSED` in the email.
 
 ## Vulnerability exception issues
 
