@@ -1,3 +1,4 @@
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { issueFindings } = require('./issue-findings');
@@ -139,7 +140,7 @@ const scans = findMetadata(reportDir).sort().map((metadataPath) => {
     && (report.Results === undefined || report.Results === null || (Array.isArray(report.Results)
       && report.Results.every((result) => result !== null && typeof result === 'object' && !Array.isArray(result)
         && ['Vulnerabilities', 'Secrets', 'Misconfigurations'].every((key) => result[key] === undefined || Array.isArray(result[key])))));
-  const vulnerabilities = validReport ? findings(report, 'Vulnerabilities', meta.kind === 'filesystem') : [];
+  const vulnerabilities = validReport ? findings(report, 'Vulnerabilities', ['filesystem', 'dockerfile'].includes(meta.kind)) : [];
   const secrets = validReport ? findings(report, 'Secrets') : [];
   const misconfigurations = validReport ? findings(report, 'Misconfigurations') : [];
   const scanOk = (meta.scan_succeeded ?? meta.scan_ok) === true && validReport;
@@ -229,25 +230,21 @@ const context = [`**Repository:** ${markdown(repository)}`];
 if (commitId) context.push(`**Commit:** [\`${commitId.slice(0, 7)}\`](${summaryCommitUrl})`);
 if (commitAuthor) context.push(`**Author:** ${markdown(commitAuthor)}`);
 
+const trackedFilesByCommit = new Map();
 const activeExceptions = [...exceptions.values()].filter(entry => !entry.expired);
 const expiredExceptions = [...exceptions.values()].filter(entry => entry.expired);
 const singleImage = scans.length === 1 && scans[0].kind === 'image';
 const summaryActions = totals.failures || !totalFindings
-  ? actions.map(action => markdown(action)) : [];
+  ? actions.map(action => markdown(action))
+  : gateFailed ? ['Fix the blocking findings below, then rerun the scan.'] : [];
+if (!totals.failures && gateFailed && totals.secrets) {
+  summaryActions.unshift('Rotate or revoke exposed credentials and remove them from the source.');
+}
 const inlineCode = value => value ? '<code>' + html(clean(value)).replace(/~/g, '&#126;') + '</code>' : '';
 const example = (label, details, action) =>
   [`**${label}**`, ...details.filter(Boolean), markdown(action)].join(' · ');
 
-if (!totals.failures && gateFailed && totals.secrets) {
-  const scan = scans.find(candidate => candidate.secrets.length);
-  const finding = scan.secrets[0];
-  const location = sourceLocation(scan, finding.target, finding.StartLine, finding.EndLine)
-    || inlineCode(findingLocation(finding, finding.StartLine, finding.EndLine));
-  summaryActions.push(example('Secret', [location],
-    'Rotate or revoke the credential, then remove it from the source and rebuild any affected image.'));
-}
-const misconfigurationScan = scans.find(scan => scan.scanOk && scan.misconfigurations.length
-  && (gateFailed ? !scan.allowMisconfigurations : scan.allowMisconfigurations));
+const misconfigurationScan = !gateFailed && scans.find(scan => scan.scanOk && scan.allowMisconfigurations && scan.misconfigurations.length);
 if (!totals.failures && misconfigurationScan) {
   const finding = misconfigurationScan.misconfigurations[0];
   const location = sourceLocation(misconfigurationScan, finding.target,
@@ -256,8 +253,7 @@ if (!totals.failures && misconfigurationScan) {
   summaryActions.push(example('Misconfiguration', [location, rule],
     finding.Resolution ? clean(finding.Resolution).slice(0, 160) : 'Fix the configuration shown in Misconfigurations.'));
 }
-const vulnerabilityScan = scans.find(scan => scan.scanOk && scan.vulnerabilities.length
-  && (gateFailed ? !scan.allowVulnerabilities : scan.allowVulnerabilities));
+const vulnerabilityScan = !gateFailed && scans.find(scan => scan.scanOk && scan.allowVulnerabilities && scan.vulnerabilities.length);
 if (!totals.failures && vulnerabilityScan) {
   const finding = vulnerabilityScan.vulnerabilities[0];
   const version = finding.FixedVersion
@@ -265,7 +261,7 @@ if (!totals.failures && vulnerabilityScan) {
     : finding.InstalledVersion;
   const advisory = advisoryLink(finding);
   const range = packageLineRanges(finding)[0];
-  const file = vulnerabilityScan.kind === 'filesystem' ? finding.target || finding.PkgPath : finding.PkgPath || finding.target;
+  const file = vulnerabilityScan.kind === 'image' ? finding.PkgPath || finding.target : finding.target || finding.PkgPath;
   const location = sourceLocation(vulnerabilityScan, file, range?.StartLine, range?.EndLine);
   summaryActions.push(example('Vulnerability', [inlineCode([finding.PkgName, version].filter(Boolean).join(' ')), location, advisory],
     finding.FixedVersion ? 'Upgrade the package or rebuild from a patched base image.'
@@ -301,7 +297,7 @@ for (const [entries, type] of [[gateFailed ? activeExceptions : [], 'WARNING'], 
 }
 
 function addSummaryDetails(label, table, open = false) {
-  summary.push(`<details${open ? ' open' : ''}>`, `<summary>${html(label)}</summary>`, '', table, '</details>', '');
+  summary.push(`<details${open ? ' open' : ''}>`, `<summary><strong>${html(label)}</strong></summary>`, '', table, '</details>', '');
 }
 
 function summaryScanResult(scan) {
@@ -314,7 +310,7 @@ function summaryScanResult(scan) {
 
 function summarySeverity(value) {
   const marker = { CRITICAL: '🔴', HIGH: '🟠', MEDIUM: '🟡', LOW: '🔵' }[value];
-  return typeof marker === 'string' ? `${marker} **${value}**` : markdown(value);
+  return typeof marker === 'string' ? `<strong>${marker}&nbsp;${value}</strong>` : markdown(value);
 }
 
 
@@ -331,13 +327,41 @@ function repositoryPath(value) {
   return file;
 }
 
+function trackedFilesAt(commit) {
+  if (!trackedFilesByCommit.has(commit)) {
+    let files = [];
+    try {
+      files = execFileSync('git', ['ls-tree', '-r', '--full-tree', '--name-only', '-z', commit], {
+        cwd: env.GITHUB_WORKSPACE || process.cwd(),
+        encoding: 'utf8',
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).split('\0');
+    } catch (_) {
+      // A standalone report job may have no checkout or not contain this SHA.
+    }
+    trackedFilesByCommit.set(commit, new Set(files));
+  }
+  return trackedFilesByCommit.get(commit);
+}
+
 function sourceLocation(scan, file, start, end) {
   let pathInRepo = repositoryPath(file);
-  const dockerfile = scan.kind === 'dockerfile' ? repositoryPath(scan.target) : '';
-  // The Dockerfile context scan can report its root Dockerfile by basename.
-  if (dockerfile && pathInRepo === dockerfile.split('/').at(-1)) pathInRepo = dockerfile;
-  if (!pathInRepo || (scan.kind !== 'filesystem' && pathInRepo !== dockerfile)
-      || !owner || !repositoryParts.length || !/^[0-9a-f]{7,40}$/i.test(scan.commitId)) return '';
+  if (!pathInRepo || !owner || !repositoryParts.length || !/^[0-9a-f]{7,40}$/i.test(scan.commitId)) return '';
+  if (scan.kind === 'dockerfile') {
+    const dockerfile = repositoryPath(scan.target);
+    if (!dockerfile) return '';
+    const context = path.posix.dirname(dockerfile);
+    if (pathInRepo === path.posix.basename(dockerfile)) pathInRepo = dockerfile;
+    if (pathInRepo !== dockerfile) {
+      const candidate = context === '.' || pathInRepo.startsWith(context + '/') ? pathInRepo : context + '/' + pathInRepo;
+      // A relative dependency path is only a source link when it exists at the scanned SHA.
+      if (!trackedFilesAt(scan.commitId).has(candidate)) return '';
+      pathInRepo = candidate;
+    }
+  } else if (scan.kind !== 'filesystem') {
+    return '';
+  }
   const label = findingLocation({ target: pathInRepo }, start, end);
   const anchor = Number.isSafeInteger(start) && start > 0
     ? `#L${start}${Number.isSafeInteger(end) && end > start ? '-L' + end : ''}` : '';
@@ -357,10 +381,10 @@ function packageLineRanges(finding) {
 
 function vulnerabilityLocation(scan, finding) {
   const ranges = packageLineRanges(finding);
-  if (scan.kind === 'filesystem' && finding.target && ranges.length) {
+  if (scan.kind !== 'image' && finding.target && ranges.length) {
     return [...new Set(ranges.map(loc => summaryLocation(scan, finding.target, loc.StartLine, loc.EndLine)))].join('<br>');
   }
-  const file = scan.kind === 'filesystem' ? finding.target || finding.PkgPath : finding.PkgPath || finding.target;
+  const file = scan.kind === 'image' ? finding.PkgPath || finding.target : finding.target || finding.PkgPath;
   const location = summaryLocation(scan, file);
   if (scan.kind !== 'image') return location;
   if (!file || file === scan.target) return inlineCode(scan.target);
@@ -378,7 +402,7 @@ const secretRows = scans.flatMap(scan => scan.secrets.map(finding => [
   summarySeverity(finding.Severity), markdown(finding.Title), markdown(finding.RuleID),
   summaryLocation(scan, finding.target, finding.StartLine, finding.EndLine),
 ]));
-addSummaryDetails(`🔑 Secrets (${secretRows.length})`, secretRows.length
+addSummaryDetails(`🔑 Secret Details (${secretRows.length})`, secretRows.length
   ? markdownTable(detailHeaders, secretRows) : 'No secrets reported.\n', secretRows.length > 0);
 
 const misconfigurationRows = scans.flatMap(scan => scan.misconfigurations.map(finding => [
@@ -386,7 +410,7 @@ const misconfigurationRows = scans.flatMap(scan => scan.misconfigurations.map(fi
   summaryLocation(scan, finding.target, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine),
   markdown(finding.Resolution),
 ]));
-addSummaryDetails(`⚙️ Misconfigurations (${misconfigurationRows.length})`, misconfigurationRows.length
+addSummaryDetails(`⚙️ Misconfiguration Details (${misconfigurationRows.length})`, misconfigurationRows.length
   ? markdownTable([...detailHeaders, 'Resolution'], misconfigurationRows) : 'No misconfigurations reported.\n',
   !secretRows.length && misconfigurationRows.length > 0);
 
@@ -415,11 +439,11 @@ if (cveGroups.size) {
       ...[0, 1, 2].map(column => entries.map(fields => markdown(fields[column])).join('<br>')), entries.map(fields => fields[3]).join('<br>'),
     ];
   });
-  addSummaryDetails(`🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`,
+  addSummaryDetails(`🛡️ Vulnerability Details (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`,
     markdownTable(['CVE / advisory', 'Severity', 'Affected package', 'Installed', 'Fixed in', 'Location'], rows),
     !secretRows.length && !misconfigurationRows.length);
 } else {
-  addSummaryDetails('🛡️ Vulnerabilities (0)', 'No vulnerabilities reported.\n');
+  addSummaryDetails('🛡️ Vulnerability Details (0)', 'No vulnerabilities reported.\n');
 }
 fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
 

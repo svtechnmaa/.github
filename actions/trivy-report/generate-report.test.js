@@ -1,3 +1,4 @@
+const { execFileSync } = require('node:child_process');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { generateReport } = require('./generate-report');
 
-function run(scans, runAttempt = '1', trackIssues = false, sourceCommit = '') {
+function run(scans, runAttempt = '1', trackIssues = false, sourceCommit = '', workspace = process.cwd()) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trivy-report-test-'));
   const reportDir = path.join(root, 'reports');
   fs.mkdirSync(reportDir);
@@ -25,6 +26,7 @@ function run(scans, runAttempt = '1', trackIssues = false, sourceCommit = '') {
       TRIVY_ISSUE_SOURCE_SHA: sourceCommit,
       GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: summary,
+      GITHUB_WORKSPACE: workspace,
       GITHUB_RUN_ID: '123',
       GITHUB_RUN_ATTEMPT: runAttempt,
       GITHUB_REPOSITORY: 'svtechnmaa/svtech_report',
@@ -125,7 +127,7 @@ test('combines repeated scans and records secret count for downstream mail', () 
   assert.match(data.summary, /> \[!CAUTION\]/);
   assert.match(data.summary, /1 secret · 1 vulnerability · 0 misconfigurations · 0 scan errors/);
   assert.match(data.summary, /Commit:\*\* \[`1234567`\]\(https:\/\/github\.com\/%73vtechnmaa\/svtech_report\/commit\/123456789abcdef\)/);
-  assert.match(data.summary, /<details>\n<summary>Scanned targets \(3\)<\/summary>/);
+  assert.match(data.summary, /<details>\n<summary><strong>Scanned targets \(3\)<\/strong><\/summary>/);
   assert.match(data.summary, /\[CVE-2026-1\]\(https:\/\/example\.com\/CVE-2026-1\)/);
   assert.match(data.summary, /1 unique CVE\/advisory ID · 1 finding/);
   assert.match(data.summary, /Fixed in/);
@@ -328,7 +330,7 @@ test('secrets always block even in an allowed scan, with or without other findin
     assert.match(data.mail, /Blocked by secrets/);
     assert.match(data.htmlMail, /Blocked by secrets/);
     assert.match(data.summary, /\| Severity \| Title \| Rule ID \| File and lines \|/);
-    assert.match(data.summary, /<details open>\n<summary>🔑 Secrets \(1\)<\/summary>/);
+    assert.match(data.summary, /<details open>\n<summary><strong>🔑 Secret Details \(1\)<\/strong><\/summary>/);
     for (const output of [data.summary, data.mail, data.htmlMail]) assert.doesNotMatch(output, /PRIVATE_SECRET_VALUE/);
   }
 });
@@ -432,7 +434,7 @@ test('groups repeated CVEs into table rows and preserves affected packages and v
   ]);
   assert.equal(data.values.finding_count, '5');
   assert.match(data.summary, /2 unique CVE\/advisory IDs · 5 findings/);
-  assert.equal(data.summary.split('<summary>🛡️ Vulnerabilities')[1].split('[CVE-2026-1]').length - 1, 1);
+  assert.equal(data.summary.split('<summary><strong>🛡️ Vulnerability Details')[1].split('[CVE-2026-1]').length - 1, 1);
   assert.match(data.summary, /pkg<br>other<br>pkg/);
   assert.match(data.summary, /1.1.0<br>2.0.0<br>1.1.0/);
   assert.match(data.summary, /1.1.2<br>2.1.0<br>1.1.2/);
@@ -524,15 +526,16 @@ test('single blocked image shows Caution, remediation, and opens secret details 
   const { summary, values } = data;
   assert.equal(values.gate_failed, 'true');
   assert.match(summary, /> \[!CAUTION\]\n> 🔴 \*\*BLOCKED · secrets, misconfigurations and vulnerabilities/);
-  assert.match(summary, /\*\*Secret\*\* · <code>app\/config\/settings\.yml:4–5<\/code> · Rotate or revoke/);
-  assert.match(summary, /\*\*Misconfiguration\*\* · <code>AVD-DS-0002<\/code> · Set a non-root user/);
-  assert.match(summary, /\*\*Vulnerability\*\* · <code>pkg 2\.0<\/code> · \[CVE-2026-1\]\(https:\/\/example\.com\/CVE-2026-1\) · Upgrade the package/);
+  const caution = summary.split('\n\n').find(section => section.startsWith('> [!CAUTION]'));
+  assert.match(caution, /Rotate or revoke exposed credentials/);
+  assert.match(caution, /Fix the blocking findings below, then rerun the scan/);
+  assert.doesNotMatch(caution, /settings\.yml|AVD-DS-0002|CVE-2026-1/);
   assert.match(summary, /\*\*Image\*\* <code>web-api:8f2a6c1<\/code>/);
-  assert.match(summary, /<details>\n<summary>Scanned targets \(1\)<\/summary>/);
-  assert.match(summary, /<details open>\n<summary>🔑 Secrets/);
-  assert.match(summary, /<details>\n<summary>⚙️ Misconfigurations[\s\S]*<details>\n<summary>🛡️ Vulnerabilities/);
+  assert.match(summary, /<details>\n<summary><strong>Scanned targets \(1\)<\/strong><\/summary>/);
+  assert.match(summary, /<details open>\n<summary><strong>🔑 Secret Details/);
+  assert.match(summary, /<details>\n<summary><strong>⚙️ Misconfiguration Details[\s\S]*<details>\n<summary><strong>🛡️ Vulnerability Details/);
   assert.equal((summary.match(/\| Severity \| Title \| Rule ID \| File and lines/g) || []).length, 2);
-  assert.match(summary, /🟠 \*\*HIGH\*\* \| Credential/);
+  assert.match(summary, /<strong>🟠&nbsp;HIGH<\/strong> \| Credential/);
   assert.match(summary, /secret-rule \| app\/config\/settings\.yml:4–5/);
   assert.match(summary, /AVD-DS-0002 \| image configuration \| Set a non-root user/);
   assert.doesNotMatch(summary, /PRIVATE_SECRET_VALUE|\| Scan target \|/);
@@ -551,10 +554,10 @@ test('single allowed image shows one Warning with the exception reason and expir
   assert.match(summary, /> \[!WARNING\]\n> 🟡 \*\*PASSED WITH EXCEPTION/);
   assert.equal((summary.match(/\[!WARNING\]/g) || []).length, 1);
   assert.match(summary, /> \*\*Vulnerabilities allowed through 25\/03\/2027\*\* · \*\*Reason\*\* · Waiting for a patched upstream base image\./);
-  assert.match(summary, /<details>\n<summary>Scanned targets \(1\)<\/summary>/);
-  assert.match(summary, /<details>\n<summary>🔑 Secrets \(0\)<\/summary>/);
-  assert.match(summary, /<details>\n<summary>⚙️ Misconfigurations \(0\)<\/summary>/);
-  assert.match(summary, /<details open>\n<summary>🛡️ Vulnerabilities/);
+  assert.match(summary, /<details>\n<summary><strong>Scanned targets \(1\)<\/strong><\/summary>/);
+  assert.match(summary, /<details>\n<summary><strong>🔑 Secret Details \(0\)<\/strong><\/summary>/);
+  assert.match(summary, /<details>\n<summary><strong>⚙️ Misconfiguration Details \(0\)<\/strong><\/summary>/);
+  assert.match(summary, /<details open>\n<summary><strong>🛡️ Vulnerability Details/);
   assert.doesNotMatch(summary, /\[!CAUTION\]/);
 });
 
@@ -576,8 +579,8 @@ test('links filesystem secrets and vulnerability locations to their scanned comm
     }] } },
   ]);
   const root = 'https://github.com/%73vtechnmaa/svtech_report/blob/';
-  assert.ok(data.summary.split('<details>')[0].includes(root + firstSha + '/config%20dir/settings.yml#L4-L7'));
-  assert.ok(data.summary.split('<details>')[0].includes(root + firstSha + '/package-lock.json#L11-L13'));
+  assert.ok(data.summary.includes(root + firstSha + '/config%20dir/settings.yml#L4-L7'));
+  assert.ok(data.summary.includes(root + firstSha + '/package-lock.json#L11-L13'));
   assert.ok(data.summary.includes(root + firstSha + '/package-lock.json#L20"'));
   assert.ok(data.summary.includes(root + secondSha + '/services/api/package-lock.json"'));
   assert.doesNotMatch(data.summary, /blob\/[^"\n]*\.trivy-scope|#L0/);
@@ -601,7 +604,7 @@ test('keeps image-only or unresolved paths as text and links a known Dockerfile'
   assert.match(data.summary, /app\/config\/settings\.yml:4/);
   assert.match(data.summary, /app\/package-lock\.json/);
   assert.doesNotMatch(data.summary, /blob\/[^"\n]*(?:app\/|outside\.yml|passwd)/);
-  assert.ok(data.summary.split('<details>')[0].includes('/blob/' + sha + '/backend/Dockerfile#L18'));
+  assert.ok(data.summary.includes('/blob/' + sha + '/backend/Dockerfile#L18'));
 });
 
 test('detail tables omit redundant target columns and keep image identities in vulnerability locations', () => {
@@ -619,4 +622,37 @@ test('detail tables omit redundant target columns and keep image identities in v
   assert.match(data.summary, /<code>backend:abc<\/code> · app\/package-lock\.json<br><code>frontend:abc<\/code> · app\/package-lock\.json/);
   assert.match(data.summary, /\[CVE-2026-12345\]\(https:\/\/nvd\.nist\.gov\/vuln\/detail\/CVE-2026-12345\)/);
   assert.doesNotMatch(data.summary, /\/blob\//);
+});
+
+test('resolves a Dockerfile context lockfile against the scanned Git tree and keeps image paths unlinked', () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'trivy-summary-git-'));
+  const git = (...args) => execFileSync('git', args, { cwd: workspace, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  try {
+    git('init');
+    fs.mkdirSync(path.join(workspace, 'frontend'));
+    fs.writeFileSync(path.join(workspace, 'frontend', 'Dockerfile'), 'FROM scratch\n');
+    fs.writeFileSync(path.join(workspace, 'frontend', 'package-lock.json'), '{}\n');
+    fs.writeFileSync(path.join(workspace, 'package-lock.json'), '{}\n');
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false',
+      '-c', 'core.hooksPath=' + path.join(workspace, 'no-hooks'), 'commit', '-m', 'fixture');
+    const sha = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(workspace, 'frontend', 'newer-lock.json'), '{}\n');
+    const report = { SchemaVersion: 2, Results: [{
+      Target: 'package-lock.json',
+      Packages: [{ ID: 'pkg@1.0', Locations: [{ StartLine: 3, EndLine: 5 }] }],
+      Vulnerabilities: [{ ...vulnerability, PkgID: 'pkg@1.0', Severity: 'CRITICAL' }],
+    }, { Target: 'newer-lock.json', Vulnerabilities: [vulnerability] }] };
+    const { summary } = run([
+      { meta: { kind: 'dockerfile', target: './frontend/Dockerfile', scan_ok: true, commit_id: sha }, report },
+      { meta: { kind: 'image', target: 'frontend:abc', scan_ok: true, commit_id: sha }, report },
+    ], '1', false, '', workspace);
+    assert.ok(summary.includes('/blob/' + sha + '/frontend/package-lock.json#L3-L5'));
+    assert.doesNotMatch(summary, /\/blob\/[^"\n]*(?:\/newer-lock\.json|\/[a-f0-9]{40}\/package-lock\.json)/);
+    assert.match(summary, /<code>frontend:abc<\/code> · package-lock\.json/);
+    assert.match(summary, /<strong>🔴&nbsp;CRITICAL<\/strong>/);
+    assert.match(summary, /<details open>\n<summary><strong>🛡️ Vulnerability Details/);
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
 });
