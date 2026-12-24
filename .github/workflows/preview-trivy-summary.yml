@@ -7,9 +7,13 @@ permissions:
 jobs:
   blocked:
     name: Caution - blocked image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-dind
     timeout-minutes: 10
     steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Create synthetic scan results
         shell: bash
         env:
@@ -56,9 +60,13 @@ jobs:
           test -n "$REPORT_ARTIFACT"
   exception:
     name: Warning - allowed by exception
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-dind
     timeout-minutes: 10
     steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Create synthetic scan results
         shell: bash
         env:
