@@ -213,36 +213,73 @@ const context = [`**Repository:** ${markdown(repository)}`];
 if (commitId) context.push(`**Commit:** [\`${commitId.slice(0, 7)}\`](${summaryCommitUrl})`);
 if (commitAuthor) context.push(`**Author:** ${markdown(commitAuthor)}`);
 
+const activeExceptions = [...exceptions.values()].filter(entry => !entry.expired);
+const expiredExceptions = [...exceptions.values()].filter(entry => entry.expired);
+const singleImage = scans.length === 1 && scans[0].kind === 'image';
 const summary = [
-  `# 🔍 Trivy · ${statusLabel}`,
+  '# 🔍 Trivy Security Summary',
   '',
   context.join(' · '),
   '',
   `> [!${alertType}]`,
   `> **${statusLabel}**`,
+  ...(!gateFailed ? activeExceptions.flatMap(entry => [
+    '> ',
+    `> **${markdown(entry.title)}**${entry.reason ? ' · Reason: ' + markdown(entry.reason) : ''}`,
+  ]) : []),
+  '> ',
   ...actions.map(action => `> - ${markdown(action)}`),
   '',
-  '## Findings summary',
-  '',
-  markdownTable(categories.map(([name]) => name.toUpperCase()), [categories.map(([, count]) => count)]),
-  '',
 ];
-const activeExceptions = [...exceptions.values()].filter(entry => !entry.expired);
-const expiredExceptions = [...exceptions.values()].filter(entry => entry.expired);
-for (const [entries, type] of [[activeExceptions, 'WARNING'], [expiredExceptions, 'CAUTION']]) {
+if (singleImage) summary.push(`**Image** ${markdown(scans[0].target)}`, '');
+summary.push(categories.map(([name, count]) => `${count} ${count === 1
+  ? { Secrets: 'secret', Vulnerabilities: 'vulnerability', Misconfigurations: 'misconfiguration', 'Scan errors': 'scan error' }[name]
+  : name.toLowerCase()}`).join(' · '), '');
+for (const [entries, type] of [[gateFailed ? activeExceptions : [], 'WARNING'], [expiredExceptions, 'CAUTION']]) {
   if (!entries.length) continue;
   summary.push(`> [!${type}]`, ...entries.map(entry => `> **${markdown(entry.title)}**${entry.reason ? ` · Reason: ${markdown(entry.reason)}` : ''}`), '');
 }
-summary.push(
-  '## Scanned targets',
-  '',
-);
-if (scans.length) summary.push(markdownTable(['Target', 'Findings', 'Finding policy', 'Result'], scans.map(scan => [
-  `${markdown(scan.kind)}: ${markdown(scan.target)}`, findingCounts(scan), scanPolicy(scan), markdown(scanResult(scan)),
-])));
-else summary.push('No scan results were received.', '');
 
-if (totalFindings > 0) summary.push('## Finding details', '');
+function addSummaryDetails(label, table, open = false) {
+  summary.push(`<details${open ? ' open' : ''}>`, `<summary>${html(label)}</summary>`, '', table, '</details>', '');
+}
+
+function summaryScanResult(scan) {
+  const result = scanResult(scan);
+  if (result.startsWith('Blocked by ')) return `**BLOCKED**<br>${markdown(result)}`;
+  return `**${markdown(result)}**`;
+}
+
+function summaryLocation(finding, start, end) {
+  const file = markdown(finding.target || '—');
+  if (!finding.target || !Number.isInteger(start) || start < 1) return file;
+  return `${file}:${start}${Number.isInteger(end) && end > start ? '–' + end : ''}`;
+}
+
+const targetsTable = scans.length ? markdownTable(['Target', 'Findings', 'Finding policy', 'Result'], scans.map(scan => [
+  `${markdown(scan.kind)}: ${markdown(scan.target)}`, findingCounts(scan), scanPolicy(scan), summaryScanResult(scan),
+])) : 'No scan results were received.\n';
+addSummaryDetails(`Scanned targets (${scans.length})`, targetsTable);
+
+const detailHeaders = [...(singleImage ? [] : ['Scan target']), 'Severity', 'Title', 'Rule ID', 'File and lines'];
+const secretRows = scans.flatMap(scan => scan.secrets.map(finding => [
+  ...(singleImage ? [] : [markdown(scan.target)]),
+  markdown(finding.Severity), markdown(finding.Title), markdown(finding.RuleID),
+  summaryLocation(finding, finding.StartLine, finding.EndLine),
+]));
+addSummaryDetails(`🔑 Secrets (${secretRows.length})`, secretRows.length
+  ? markdownTable(detailHeaders, secretRows) : 'No secrets reported.\n', secretRows.length > 0);
+
+const misconfigurationRows = scans.flatMap(scan => scan.misconfigurations.map(finding => [
+  ...(singleImage ? [] : [markdown(scan.target)]),
+  markdown(finding.Severity), markdown(finding.Title), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
+  summaryLocation(finding, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine),
+  markdown(finding.Resolution),
+]));
+addSummaryDetails(`⚙️ Misconfigurations (${misconfigurationRows.length})`, misconfigurationRows.length
+  ? markdownTable([...detailHeaders, 'Resolution'], misconfigurationRows) : 'No misconfigurations reported.\n',
+  !secretRows.length && misconfigurationRows.length > 0);
+
 const cveGroups = new Map();
 for (const scan of scans) {
   for (const finding of scan.vulnerabilities) {
@@ -268,24 +305,11 @@ if (cveGroups.size) {
       ...[0, 1, 2, 3, 4].map(column => entries.map(fields => markdown(fields[column])).join('<br>')),
     ];
   });
-  summary.push(`### 🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`, '',
-    markdownTable(['CVE / advisory', 'Severity', 'Affected package', 'Installed', 'Fixed in', 'Target', 'Location'], rows));
-}
-const misconfigurationRows = scans.flatMap((scan) => scan.misconfigurations.map((finding) => [
-  markdown(scan.target), markdown(finding.Severity), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
-  markdown(finding.Title), markdown(finding.target), markdown(finding.CauseMetadata?.StartLine), markdown(finding.Resolution),
-]));
-if (misconfigurationRows.length) {
-  summary.push(`### ⚙️ Misconfigurations (${misconfigurationRows.length})`, '',
-    markdownTable(['Scan target', 'Severity', 'Rule', 'Title', 'File', 'Line', 'Resolution'], misconfigurationRows));
-}
-const secretRows = scans.flatMap((scan) => scan.secrets.map((finding) => [
-  markdown(scan.target), markdown(finding.Severity), markdown(finding.RuleID), markdown(finding.Title),
-  markdown(finding.target), markdown(finding.StartLine),
-]));
-if (secretRows.length) {
-  summary.push(`### 🔑 Secrets (${secretRows.length})`, '',
-    markdownTable(['Scan target', 'Severity', 'Rule', 'Title', 'File', 'Line'], secretRows));
+  addSummaryDetails(`🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`,
+    markdownTable(['CVE / advisory', 'Severity', 'Affected package', 'Installed', 'Fixed in', 'Target', 'Location'], rows),
+    !secretRows.length && !misconfigurationRows.length);
+} else {
+  addSummaryDetails('🛡️ Vulnerabilities (0)', 'No vulnerabilities reported.\n');
 }
 fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
 
