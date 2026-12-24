@@ -216,22 +216,55 @@ if (commitAuthor) context.push(`**Author:** ${markdown(commitAuthor)}`);
 const activeExceptions = [...exceptions.values()].filter(entry => !entry.expired);
 const expiredExceptions = [...exceptions.values()].filter(entry => entry.expired);
 const singleImage = scans.length === 1 && scans[0].kind === 'image';
+const summaryActions = totals.failures || !totalFindings
+  ? actions.map(action => markdown(action)) : [];
+const example = (label, value, action) =>
+  `**${label}** · ${value ? '<code>' + html(clean(value)).replace(/~/g, '&#126;') + '</code> · ' : ''}${markdown(action)}`;
+
+if (!totals.failures && gateFailed && totals.secrets) {
+  const finding = scans.find(scan => scan.secrets.length).secrets[0];
+  summaryActions.push(example('Secret', findingLocation(finding, finding.StartLine, finding.EndLine),
+    'Rotate or revoke the credential, then remove it from the source and rebuild any affected image.'));
+}
+const misconfigurationScan = scans.find(scan => scan.scanOk && scan.misconfigurations.length
+  && (gateFailed ? !scan.allowMisconfigurations : scan.allowMisconfigurations));
+if (!totals.failures && misconfigurationScan) {
+  const finding = misconfigurationScan.misconfigurations[0];
+  summaryActions.push(example('Misconfiguration', finding.ID,
+    finding.Resolution ? clean(finding.Resolution).slice(0, 160) : 'Fix the configuration shown in Misconfigurations.'));
+}
+const vulnerabilityScan = scans.find(scan => scan.scanOk && scan.vulnerabilities.length
+  && (gateFailed ? !scan.allowVulnerabilities : scan.allowVulnerabilities));
+if (!totals.failures && vulnerabilityScan) {
+  const finding = vulnerabilityScan.vulnerabilities[0];
+  const version = finding.FixedVersion
+    ? [finding.InstalledVersion, finding.FixedVersion].filter(Boolean).join(' → ')
+    : finding.InstalledVersion;
+  summaryActions.push(example('Vulnerability', [finding.PkgName, version].filter(Boolean).join(' '),
+    finding.FixedVersion ? 'Upgrade the package or rebuild from a patched base image.'
+      : 'Review the affected package and check for an available patch.'));
+}
+const passWithException = !gateFailed && totalFindings > 0;
+const summaryReasons = ['secrets', 'misconfigurations', 'vulnerabilities'].filter(reason => reasons.includes(reason));
+const summaryStatus = totals.failures ? statusLabel
+  : gateFailed ? `BLOCKED · ${humanList(summaryReasons)}`
+    : passWithException ? 'PASSED WITH EXCEPTION' : statusLabel;
 const summary = [
   '# 🔍 Trivy Security Summary',
   '',
   context.join(' · '),
   '',
   `> [!${alertType}]`,
-  `> **${statusLabel}**`,
-  ...(!gateFailed ? activeExceptions.flatMap(entry => [
-    '> ',
-    `> **${markdown(entry.title)}**${entry.reason ? ' · Reason: ' + markdown(entry.reason) : ''}`,
+  `> ${gateFailed ? '🔴' : passWithException ? '🟡' : '🟢'} **${summaryStatus}**`,
+  ...(passWithException ? activeExceptions.flatMap(entry => [
+    '>',
+    `> **${markdown(entry.title)}**${entry.reason ? ' · **Reason** · ' + markdown(entry.reason) : ''}`,
   ]) : []),
-  '> ',
-  ...actions.map(action => `> - ${markdown(action)}`),
+  '>',
+  ...(summaryActions.length ? summaryActions : ['Review the reported findings.']).map(action => `> - ${action}`),
   '',
 ];
-if (singleImage) summary.push(`**Image** ${markdown(scans[0].target)}`, '');
+if (singleImage) summary.push(`**Image** <code>${html(clean(scans[0].target))}</code>`, '');
 summary.push(categories.map(([name, count]) => `${count} ${count === 1
   ? { Secrets: 'secret', Vulnerabilities: 'vulnerability', Misconfigurations: 'misconfiguration', 'Scan errors': 'scan error' }[name]
   : name.toLowerCase()}`).join(' · '), '');
@@ -246,12 +279,20 @@ function addSummaryDetails(label, table, open = false) {
 
 function summaryScanResult(scan) {
   const result = scanResult(scan);
-  if (result.startsWith('Blocked by ')) return `**BLOCKED**<br>${markdown(result)}`;
-  return `**${markdown(result)}**`;
+  if (!scan.scanOk) return '🔴 **Scan failed**';
+  if (result.startsWith('Blocked by ')) return `🔴 **BLOCKED**<br>${markdown(result)}`;
+  if (result === 'Allowed by exception') return '🟡 **ALLOWED BY EXCEPTION**';
+  return '🟢 **Clean**';
 }
 
-function summaryLocation(finding, start, end) {
-  const file = markdown(finding.target || '—');
+function summarySeverity(value) {
+  const marker = { CRITICAL: '🔴', HIGH: '🟠', MEDIUM: '🟡', LOW: '🔵' }[value];
+  return typeof marker === 'string' ? `${marker} **${value}**` : markdown(value);
+}
+
+
+function findingLocation(finding, start, end) {
+  const file = finding.target || '';
   if (!finding.target || !Number.isInteger(start) || start < 1) return file;
   return `${file}:${start}${Number.isInteger(end) && end > start ? '–' + end : ''}`;
 }
@@ -264,16 +305,16 @@ addSummaryDetails(`Scanned targets (${scans.length})`, targetsTable);
 const detailHeaders = [...(singleImage ? [] : ['Scan target']), 'Severity', 'Title', 'Rule ID', 'File and lines'];
 const secretRows = scans.flatMap(scan => scan.secrets.map(finding => [
   ...(singleImage ? [] : [markdown(scan.target)]),
-  markdown(finding.Severity), markdown(finding.Title), markdown(finding.RuleID),
-  summaryLocation(finding, finding.StartLine, finding.EndLine),
+  summarySeverity(finding.Severity), markdown(finding.Title), markdown(finding.RuleID),
+  markdown(findingLocation(finding, finding.StartLine, finding.EndLine) || '—'),
 ]));
 addSummaryDetails(`🔑 Secrets (${secretRows.length})`, secretRows.length
   ? markdownTable(detailHeaders, secretRows) : 'No secrets reported.\n', secretRows.length > 0);
 
 const misconfigurationRows = scans.flatMap(scan => scan.misconfigurations.map(finding => [
   ...(singleImage ? [] : [markdown(scan.target)]),
-  markdown(finding.Severity), markdown(finding.Title), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
-  summaryLocation(finding, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine),
+  summarySeverity(finding.Severity), markdown(finding.Title), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
+  markdown(findingLocation(finding, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine) || '—'),
   markdown(finding.Resolution),
 ]));
 addSummaryDetails(`⚙️ Misconfigurations (${misconfigurationRows.length})`, misconfigurationRows.length
@@ -301,7 +342,7 @@ if (cveGroups.size) {
     }
     const entries = [...affected.values()];
     return [
-      findingLink(first.VulnerabilityID || 'Unknown', first.PrimaryURL), severity,
+      findingLink(first.VulnerabilityID || 'Unknown', first.PrimaryURL), summarySeverity(severity),
       ...[0, 1, 2, 3, 4].map(column => entries.map(fields => markdown(fields[column])).join('<br>')),
     ];
   });
