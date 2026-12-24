@@ -432,7 +432,7 @@ test('groups repeated CVEs into table rows and preserves affected packages and v
   ]);
   assert.equal(data.values.finding_count, '5');
   assert.match(data.summary, /2 unique CVE\/advisory IDs · 5 findings/);
-  assert.equal(data.summary.split('[CVE-2026-1]').length - 1, 1);
+  assert.equal(data.summary.split('<summary>🛡️ Vulnerabilities')[1].split('[CVE-2026-1]').length - 1, 1);
   assert.match(data.summary, /pkg<br>other<br>pkg/);
   assert.match(data.summary, /1.1.0<br>2.0.0<br>1.1.0/);
   assert.match(data.summary, /1.1.2<br>2.1.0<br>1.1.2/);
@@ -527,7 +527,7 @@ test('single blocked image shows Caution, remediation, and opens secret details 
   assert.match(summary, /> \[!CAUTION\]\n> 🔴 \*\*BLOCKED · secrets, misconfigurations and vulnerabilities/);
   assert.match(summary, /\*\*Secret\*\* · <code>app\/config\/settings\.yml:4–5<\/code> · Rotate or revoke/);
   assert.match(summary, /\*\*Misconfiguration\*\* · <code>AVD-DS-0002<\/code> · Set a non-root user/);
-  assert.match(summary, /\*\*Vulnerability\*\* · <code>pkg 2\.0<\/code> · Upgrade the package/);
+  assert.match(summary, /\*\*Vulnerability\*\* · <code>pkg 2\.0<\/code> · \[CVE-2026-1\]\(https:\/\/example\.com\/CVE-2026-1\) · Upgrade the package/);
   assert.match(summary, /\*\*Image\*\* <code>web-api:8f2a6c1<\/code>/);
   assert.match(summary, /<details>\n<summary>Scanned targets \(1\)<\/summary>/);
   assert.match(summary, /<details open>\n<summary>🔑 Secrets/);
@@ -577,8 +577,8 @@ test('links filesystem secrets and vulnerability locations to their scanned comm
     }] } },
   ]);
   const root = 'https://github.com/%73vtechnmaa/svtech_report/blob/';
-  assert.ok(data.summary.includes(root + firstSha + '/config%20dir/settings.yml#L4-L7'));
-  assert.ok(data.summary.includes(root + firstSha + '/package-lock.json#L11-L13'));
+  assert.ok(data.summary.split('<details>')[0].includes(root + firstSha + '/config%20dir/settings.yml#L4-L7'));
+  assert.ok(data.summary.split('<details>')[0].includes(root + firstSha + '/package-lock.json#L11-L13'));
   assert.ok(data.summary.includes(root + firstSha + '/package-lock.json#L20"'));
   assert.ok(data.summary.includes(root + secondSha + '/services/api/package-lock.json"'));
   assert.doesNotMatch(data.summary, /blob\/[^"\n]*\.trivy-scope|#L0/);
@@ -595,12 +595,12 @@ test('keeps image-only or unresolved paths as text and links a known Dockerfile'
       Target: '.trivy-scope/../outside.yml', Secrets: [secret],
     }, { Target: '/etc/passwd', Secrets: [secret] }] } },
     { meta: { kind: 'dockerfile', target: './backend/Dockerfile', commit_id: sha, scan_ok: true }, report: { SchemaVersion: 2, Results: [{
-      Target: 'backend/Dockerfile',
+      Target: 'Dockerfile',
       Misconfigurations: [{ ID: 'AVD-DS-0002', CauseMetadata: { StartLine: 18 } }],
     }] } },
   ]);
   assert.match(data.summary, /app\/config\/settings\.yml:4/);
   assert.match(data.summary, /app\/package-lock\.json/);
   assert.doesNotMatch(data.summary, /blob\/[^"\n]*(?:app\/|outside\.yml|passwd)/);
-  assert.ok(data.summary.includes('/blob/' + sha + '/backend/Dockerfile#L18'));
+  assert.ok(data.summary.split('<details>')[0].includes('/blob/' + sha + '/backend/Dockerfile#L18'));
 });

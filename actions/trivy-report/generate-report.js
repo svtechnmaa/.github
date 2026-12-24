@@ -227,19 +227,26 @@ const expiredExceptions = [...exceptions.values()].filter(entry => entry.expired
 const singleImage = scans.length === 1 && scans[0].kind === 'image';
 const summaryActions = totals.failures || !totalFindings
   ? actions.map(action => markdown(action)) : [];
-const example = (label, value, action) =>
-  `**${label}** · ${value ? '<code>' + html(clean(value)).replace(/~/g, '&#126;') + '</code> · ' : ''}${markdown(action)}`;
+const inlineCode = value => value ? '<code>' + html(clean(value)).replace(/~/g, '&#126;') + '</code>' : '';
+const example = (label, details, action) =>
+  [`**${label}**`, ...details.filter(Boolean), markdown(action)].join(' · ');
 
 if (!totals.failures && gateFailed && totals.secrets) {
-  const finding = scans.find(scan => scan.secrets.length).secrets[0];
-  summaryActions.push(example('Secret', findingLocation(finding, finding.StartLine, finding.EndLine),
+  const scan = scans.find(candidate => candidate.secrets.length);
+  const finding = scan.secrets[0];
+  const location = sourceLocation(scan, finding.target, finding.StartLine, finding.EndLine)
+    || inlineCode(findingLocation(finding, finding.StartLine, finding.EndLine));
+  summaryActions.push(example('Secret', [location],
     'Rotate or revoke the credential, then remove it from the source and rebuild any affected image.'));
 }
 const misconfigurationScan = scans.find(scan => scan.scanOk && scan.misconfigurations.length
   && (gateFailed ? !scan.allowMisconfigurations : scan.allowMisconfigurations));
 if (!totals.failures && misconfigurationScan) {
   const finding = misconfigurationScan.misconfigurations[0];
-  summaryActions.push(example('Misconfiguration', finding.ID,
+  const location = sourceLocation(misconfigurationScan, finding.target,
+    finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine);
+  const rule = finding.ID ? finding.PrimaryURL ? findingLink(finding.ID, finding.PrimaryURL) : inlineCode(finding.ID) : '';
+  summaryActions.push(example('Misconfiguration', [location, rule],
     finding.Resolution ? clean(finding.Resolution).slice(0, 160) : 'Fix the configuration shown in Misconfigurations.'));
 }
 const vulnerabilityScan = scans.find(scan => scan.scanOk && scan.vulnerabilities.length
@@ -249,7 +256,13 @@ if (!totals.failures && vulnerabilityScan) {
   const version = finding.FixedVersion
     ? [finding.InstalledVersion, finding.FixedVersion].filter(Boolean).join(' → ')
     : finding.InstalledVersion;
-  summaryActions.push(example('Vulnerability', [finding.PkgName, version].filter(Boolean).join(' '),
+  const id = finding.VulnerabilityID;
+  const advisoryUrl = finding.PrimaryURL || (/^CVE-\d{4}-\d{4,}$/i.test(id || '') ? `https://nvd.nist.gov/vuln/detail/${id}` : '');
+  const advisory = id ? findingLink(id, advisoryUrl) : '';
+  const range = packageLineRanges(finding)[0];
+  const file = vulnerabilityScan.kind === 'filesystem' ? finding.target || finding.PkgPath : finding.PkgPath || finding.target;
+  const location = sourceLocation(vulnerabilityScan, file, range?.StartLine, range?.EndLine);
+  summaryActions.push(example('Vulnerability', [inlineCode([finding.PkgName, version].filter(Boolean).join(' ')), location, advisory],
     finding.FixedVersion ? 'Upgrade the package or rebuild from a patched base image.'
       : 'Review the affected package and check for an available patch.'));
 }
@@ -313,12 +326,13 @@ function repositoryPath(value) {
   return file;
 }
 
-function summaryLocation(scan, file, start, end) {
-  const pathInRepo = repositoryPath(file);
-  const sourceFile = scan.kind === 'filesystem' || (scan.kind === 'dockerfile' && pathInRepo === repositoryPath(scan.target));
-  if (!sourceFile || !pathInRepo || !owner || !repositoryParts.length || !/^[0-9a-f]{7,40}$/i.test(scan.commitId)) {
-    return markdown(findingLocation({ target: file }, start, end) || '—');
-  }
+function sourceLocation(scan, file, start, end) {
+  let pathInRepo = repositoryPath(file);
+  const dockerfile = scan.kind === 'dockerfile' ? repositoryPath(scan.target) : '';
+  // The Dockerfile context scan can report its root Dockerfile by basename.
+  if (dockerfile && pathInRepo === dockerfile.split('/').at(-1)) pathInRepo = dockerfile;
+  if (!pathInRepo || (scan.kind !== 'filesystem' && pathInRepo !== dockerfile)
+      || !owner || !repositoryParts.length || !/^[0-9a-f]{7,40}$/i.test(scan.commitId)) return '';
   const label = findingLocation({ target: pathInRepo }, start, end);
   const anchor = Number.isSafeInteger(start) && start > 0
     ? `#L${start}${Number.isSafeInteger(end) && end > start ? '-L' + end : ''}` : '';
@@ -327,9 +341,17 @@ function summaryLocation(scan, file, start, end) {
   return `<a href="${html(url)}"><code>${html(label).replace(/\|/g, '&#124;')}</code></a>`;
 }
 
-function vulnerabilityLocation(scan, finding) {
-  const ranges = Array.isArray(finding.packageLocations)
+function summaryLocation(scan, file, start, end) {
+  return sourceLocation(scan, file, start, end) || markdown(findingLocation({ target: file }, start, end) || '—');
+}
+
+function packageLineRanges(finding) {
+  return Array.isArray(finding.packageLocations)
     ? finding.packageLocations.filter(loc => Number.isSafeInteger(loc?.StartLine) && loc.StartLine > 0) : [];
+}
+
+function vulnerabilityLocation(scan, finding) {
+  const ranges = packageLineRanges(finding);
   if (scan.kind === 'filesystem' && finding.target && ranges.length) {
     return [...new Set(ranges.map(loc => summaryLocation(scan, finding.target, loc.StartLine, loc.EndLine)))].join('<br>');
   }
