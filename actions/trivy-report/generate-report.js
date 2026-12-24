@@ -107,6 +107,13 @@ function findingLink(label, url) {
   return `[${markdown(label)}](${safeUrl.replace(/\)/g, '%29')})`;
 }
 
+function advisoryLink(finding, fallback = '') {
+  const id = finding.VulnerabilityID;
+  if (!id) return fallback;
+  const url = finding.PrimaryURL || (/^CVE-\d{4}-\d{4,}$/i.test(id) ? `https://nvd.nist.gov/vuln/detail/${id}` : '');
+  return findingLink(id, url);
+}
+
 function generateReport(env = process.env, mailDir = '.') {
 const mailTextPath = path.join(mailDir, 'trivy-mail.txt');
 const mailHtmlPath = path.join(mailDir, 'trivy-mail.html');
@@ -256,9 +263,7 @@ if (!totals.failures && vulnerabilityScan) {
   const version = finding.FixedVersion
     ? [finding.InstalledVersion, finding.FixedVersion].filter(Boolean).join(' → ')
     : finding.InstalledVersion;
-  const id = finding.VulnerabilityID;
-  const advisoryUrl = finding.PrimaryURL || (/^CVE-\d{4}-\d{4,}$/i.test(id || '') ? `https://nvd.nist.gov/vuln/detail/${id}` : '');
-  const advisory = id ? findingLink(id, advisoryUrl) : '';
+  const advisory = advisoryLink(finding);
   const range = packageLineRanges(finding)[0];
   const file = vulnerabilityScan.kind === 'filesystem' ? finding.target || finding.PkgPath : finding.PkgPath || finding.target;
   const location = sourceLocation(vulnerabilityScan, file, range?.StartLine, range?.EndLine);
@@ -356,7 +361,11 @@ function vulnerabilityLocation(scan, finding) {
     return [...new Set(ranges.map(loc => summaryLocation(scan, finding.target, loc.StartLine, loc.EndLine)))].join('<br>');
   }
   const file = scan.kind === 'filesystem' ? finding.target || finding.PkgPath : finding.PkgPath || finding.target;
-  return summaryLocation(scan, file);
+  const location = summaryLocation(scan, file);
+  if (scan.kind !== 'image') return location;
+  if (!file || file === scan.target) return inlineCode(scan.target);
+  if (file.startsWith(scan.target + ' (')) return markdown(file);
+  return `${inlineCode(scan.target)} · ${location}`;
 }
 
 const targetsTable = scans.length ? markdownTable(['Target', 'Findings', 'Finding policy', 'Result'], scans.map(scan => [
@@ -364,9 +373,8 @@ const targetsTable = scans.length ? markdownTable(['Target', 'Findings', 'Findin
 ])) : 'No scan results were received.\n';
 addSummaryDetails(`Scanned targets (${scans.length})`, targetsTable);
 
-const detailHeaders = [...(singleImage ? [] : ['Scan target']), 'Severity', 'Title', 'Rule ID', 'File and lines'];
+const detailHeaders = ['Severity', 'Title', 'Rule ID', 'File and lines'];
 const secretRows = scans.flatMap(scan => scan.secrets.map(finding => [
-  ...(singleImage ? [] : [markdown(scan.target)]),
   summarySeverity(finding.Severity), markdown(finding.Title), markdown(finding.RuleID),
   summaryLocation(scan, finding.target, finding.StartLine, finding.EndLine),
 ]));
@@ -374,7 +382,6 @@ addSummaryDetails(`🔑 Secrets (${secretRows.length})`, secretRows.length
   ? markdownTable(detailHeaders, secretRows) : 'No secrets reported.\n', secretRows.length > 0);
 
 const misconfigurationRows = scans.flatMap(scan => scan.misconfigurations.map(finding => [
-  ...(singleImage ? [] : [markdown(scan.target)]),
   summarySeverity(finding.Severity), markdown(finding.Title), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
   summaryLocation(scan, finding.target, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine),
   markdown(finding.Resolution),
@@ -398,18 +405,18 @@ if (cveGroups.size) {
     const severity = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].find(level => group.some(({ finding }) => finding.Severity === level)) || 'UNKNOWN';
     const affected = new Map();
     for (const { scan, finding } of group) {
-      const fields = [finding.PkgName, finding.InstalledVersion, finding.FixedVersion, scan.target, vulnerabilityLocation(scan, finding)];
-      const key = JSON.stringify([finding.ecosystem, ...fields]);
+      const fields = [finding.PkgName, finding.InstalledVersion, finding.FixedVersion, vulnerabilityLocation(scan, finding)];
+      const key = JSON.stringify([finding.ecosystem, scan.target, ...fields]);
       affected.set(key, fields);
     }
     const entries = [...affected.values()];
     return [
-      findingLink(first.VulnerabilityID || 'Unknown', first.PrimaryURL), summarySeverity(severity),
-      ...[0, 1, 2, 3].map(column => entries.map(fields => markdown(fields[column])).join('<br>')), entries.map(fields => fields[4]).join('<br>'),
+      advisoryLink(first, 'Unknown'), summarySeverity(severity),
+      ...[0, 1, 2].map(column => entries.map(fields => markdown(fields[column])).join('<br>')), entries.map(fields => fields[3]).join('<br>'),
     ];
   });
   addSummaryDetails(`🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`,
-    markdownTable(['CVE / advisory', 'Severity', 'Affected package', 'Installed', 'Fixed in', 'Target', 'Location'], rows),
+    markdownTable(['CVE / advisory', 'Severity', 'Affected package', 'Installed', 'Fixed in', 'Location'], rows),
     !secretRows.length && !misconfigurationRows.length);
 } else {
   addSummaryDetails('🛡️ Vulnerabilities (0)', 'No vulnerabilities reported.\n');

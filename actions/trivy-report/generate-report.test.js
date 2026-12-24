@@ -327,7 +327,7 @@ test('secrets always block even in an allowed scan, with or without other findin
     assert.match(data.summary, /BLOCKED · secrets/);
     assert.match(data.mail, /Blocked by secrets/);
     assert.match(data.htmlMail, /Blocked by secrets/);
-    assert.match(data.summary, /\| Scan target \| Severity \| Title \| Rule ID \| File and lines \|/);
+    assert.match(data.summary, /\| Severity \| Title \| Rule ID \| File and lines \|/);
     assert.match(data.summary, /<details open>\n<summary>🔑 Secrets \(1\)<\/summary>/);
     for (const output of [data.summary, data.mail, data.htmlMail]) assert.doesNotMatch(output, /PRIVATE_SECRET_VALUE/);
   }
@@ -436,9 +436,8 @@ test('groups repeated CVEs into table rows and preserves affected packages and v
   assert.match(data.summary, /pkg<br>other<br>pkg/);
   assert.match(data.summary, /1.1.0<br>2.0.0<br>1.1.0/);
   assert.match(data.summary, /1.1.2<br>2.1.0<br>1.1.2/);
-  assert.match(data.summary, /backend<br>backend<br>frontend/);
   assert.match(data.summary, /backend\/package-lock.json<br>backend\/other-lock.json<br>frontend\/package-lock.json/);
-  assert.match(data.summary, /\| CVE \/ advisory \| Severity \| Affected package \| Installed \| Fixed in \| Target \| Location \|/);
+  assert.match(data.summary, /\| CVE \/ advisory \| Severity \| Affected package \| Installed \| Fixed in \| Location \|/);
 });
 
 test('mail overview cards contain uppercase categories and counts only', () => {
@@ -603,4 +602,21 @@ test('keeps image-only or unresolved paths as text and links a known Dockerfile'
   assert.match(data.summary, /app\/package-lock\.json/);
   assert.doesNotMatch(data.summary, /blob\/[^"\n]*(?:app\/|outside\.yml|passwd)/);
   assert.ok(data.summary.split('<details>')[0].includes('/blob/' + sha + '/backend/Dockerfile#L18'));
+});
+
+test('detail tables omit redundant target columns and keep image identities in vulnerability locations', () => {
+  const report = target => ({ SchemaVersion: 2, Results: [{
+    Target: target,
+    Secrets: [secret],
+    Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH' }],
+    Vulnerabilities: [{ ...vulnerability, VulnerabilityID: 'CVE-2026-12345', PrimaryURL: '', PkgPath: 'app/package-lock.json' }],
+  }] });
+  const data = run(['backend:abc', 'frontend:abc'].map(target => ({
+    meta: { kind: 'image', target, scan_ok: true }, report: report(target),
+  })));
+  assert.doesNotMatch(data.summary, /\| Scan target \||\| Fixed in \| Target \|/);
+  assert.match(data.summary, /\| Target \| Findings \| Finding policy \| Result \|/);
+  assert.match(data.summary, /<code>backend:abc<\/code> · app\/package-lock\.json<br><code>frontend:abc<\/code> · app\/package-lock\.json/);
+  assert.match(data.summary, /\[CVE-2026-12345\]\(https:\/\/nvd\.nist\.gov\/vuln\/detail\/CVE-2026-12345\)/);
+  assert.doesNotMatch(data.summary, /\/blob\//);
 });
