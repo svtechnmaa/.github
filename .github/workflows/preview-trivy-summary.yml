@@ -35,7 +35,7 @@ jobs:
           }] }];
           if (blocked) results.push(
             { Target: 'app/config/settings.yml', Secrets: [{ RuleID: 'example-key', Severity: 'CRITICAL', Title: 'Synthetic credential finding', StartLine: 14, EndLine: 15 }] },
-            { Target: 'Image configuration', Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH', Title: 'Container runs as root', Resolution: 'Set a non-root user.' }] },
+            { Target: 'Image configuration', Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH', PrimaryURL: 'https://avd.aquasec.com/misconfig/avd-ds-0002/', Title: 'Container runs as root', Resolution: 'Set a non-root user.' }] },
           );
           fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
           fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify({ SchemaVersion: 2, Results: results }));
@@ -43,7 +43,7 @@ jobs:
       - name: Render Trivy Summary
         id: report
         continue-on-error: true
-        uses: svtechnmaa/.github/actions/trivy-report@16589e61f7b821ca1678a677be66188229cfe65f
+        uses: svtechnmaa/.github/actions/trivy-report@a8e96a501cece1ead846e5ea2330fd0cd1971962
         with:
           report_dir: ${{ runner.temp }}/trivy-preview
           track_ignored_vul: 'false'
@@ -88,7 +88,7 @@ jobs:
           }] }];
           if (blocked) results.push(
             { Target: 'app/config/settings.yml', Secrets: [{ RuleID: 'example-key', Severity: 'CRITICAL', Title: 'Synthetic credential finding', StartLine: 14, EndLine: 15 }] },
-            { Target: 'Image configuration', Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH', Title: 'Container runs as root', Resolution: 'Set a non-root user.' }] },
+            { Target: 'Image configuration', Misconfigurations: [{ ID: 'AVD-DS-0002', Severity: 'HIGH', PrimaryURL: 'https://avd.aquasec.com/misconfig/avd-ds-0002/', Title: 'Container runs as root', Resolution: 'Set a non-root user.' }] },
           );
           fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
           fs.writeFileSync(path.join(dir, 'report.json'), JSON.stringify({ SchemaVersion: 2, Results: results }));
@@ -96,7 +96,7 @@ jobs:
       - name: Render Trivy Summary
         id: report
         continue-on-error: false
-        uses: svtechnmaa/.github/actions/trivy-report@16589e61f7b821ca1678a677be66188229cfe65f
+        uses: svtechnmaa/.github/actions/trivy-report@a8e96a501cece1ead846e5ea2330fd0cd1971962
         with:
           report_dir: ${{ runner.temp }}/trivy-preview
           track_ignored_vul: 'false'
