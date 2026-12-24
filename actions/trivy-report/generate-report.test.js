@@ -558,3 +558,49 @@ test('single allowed image shows one Warning with the exception reason and expir
   assert.match(summary, /<details open>\n<summary>🛡️ Vulnerabilities/);
   assert.doesNotMatch(summary, /\[!CAUTION\]/);
 });
+
+test('links filesystem secrets and vulnerability locations to their scanned commits', () => {
+  const firstSha = '123456789abcdef';
+  const secondSha = 'abcdef123456789';
+  const data = run([
+    { meta: { kind: 'filesystem', commit_id: firstSha, scan_ok: true }, report: { SchemaVersion: 2, Results: [{
+      Target: './.trivy-scope/config dir/settings.yml',
+      Secrets: [{ ...secret, EndLine: 7 }],
+    }, {
+      Target: '.trivy-scope/package-lock.json',
+      Packages: [{ ID: 'pkg@1.0', Locations: [{ StartLine: 11, EndLine: 13 }, { StartLine: 20 }, { StartLine: 0 }] }],
+      Vulnerabilities: [{ ...vulnerability, PkgID: 'pkg@1.0' }],
+    }] } },
+    { meta: { kind: 'filesystem', commit_id: secondSha, scan_ok: true }, report: { SchemaVersion: 2, Results: [{
+      Target: 'services/api/package-lock.json',
+      Vulnerabilities: [{ ...vulnerability }],
+    }] } },
+  ]);
+  const root = 'https://github.com/%73vtechnmaa/svtech_report/blob/';
+  assert.ok(data.summary.includes(root + firstSha + '/config%20dir/settings.yml#L4-L7'));
+  assert.ok(data.summary.includes(root + firstSha + '/package-lock.json#L11-L13'));
+  assert.ok(data.summary.includes(root + firstSha + '/package-lock.json#L20"'));
+  assert.ok(data.summary.includes(root + secondSha + '/services/api/package-lock.json"'));
+  assert.doesNotMatch(data.summary, /blob\/[^"\n]*\.trivy-scope|#L0/);
+});
+
+test('keeps image-only or unresolved paths as text and links a known Dockerfile', () => {
+  const sha = '123456789abcdef';
+  const data = run([
+    { meta: { kind: 'image', target: 'app:image', commit_id: sha, scan_ok: true }, report: { SchemaVersion: 2, Results: [{
+      Target: 'app/config/settings.yml',
+      Secrets: [secret], Vulnerabilities: [{ ...vulnerability, PkgPath: 'app/package-lock.json' }],
+    }] } },
+    { meta: { kind: 'filesystem', commit_id: sha, scan_ok: true }, report: { SchemaVersion: 2, Results: [{
+      Target: '.trivy-scope/../outside.yml', Secrets: [secret],
+    }, { Target: '/etc/passwd', Secrets: [secret] }] } },
+    { meta: { kind: 'dockerfile', target: './backend/Dockerfile', commit_id: sha, scan_ok: true }, report: { SchemaVersion: 2, Results: [{
+      Target: 'backend/Dockerfile',
+      Misconfigurations: [{ ID: 'AVD-DS-0002', CauseMetadata: { StartLine: 18 } }],
+    }] } },
+  ]);
+  assert.match(data.summary, /app\/config\/settings\.yml:4/);
+  assert.match(data.summary, /app\/package-lock\.json/);
+  assert.doesNotMatch(data.summary, /blob\/[^"\n]*(?:app\/|outside\.yml|passwd)/);
+  assert.ok(data.summary.includes('/blob/' + sha + '/backend/Dockerfile#L18'));
+});

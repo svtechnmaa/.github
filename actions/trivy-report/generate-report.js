@@ -11,10 +11,19 @@ function findMetadata(dir) {
   });
 }
 
-function findings(report, key) {
-  return (Array.isArray(report?.Results) ? report.Results : []).flatMap((result) =>
-    (result[key] || []).map((finding) => ({ ecosystem: result.Type, target: result.Target || '', ...finding }))
-  );
+function findings(report, key, includePackageLocations = false) {
+  return (Array.isArray(report?.Results) ? report.Results : []).flatMap(result => {
+    const packageLocations = new Map();
+    if (includePackageLocations && Array.isArray(result.Packages)) {
+      for (const pkg of result.Packages) {
+        if (pkg?.ID && Array.isArray(pkg.Locations)) packageLocations.set(pkg.ID, pkg.Locations);
+      }
+    }
+    return (result[key] || []).map(finding => ({
+      ecosystem: result.Type, target: result.Target || '', ...finding,
+      ...(packageLocations.has(finding.PkgID) ? { packageLocations: packageLocations.get(finding.PkgID) } : {}),
+    }));
+  });
 }
 
 function blockingReasons(scan) {
@@ -123,7 +132,7 @@ const scans = findMetadata(reportDir).sort().map((metadataPath) => {
     && (report.Results === undefined || report.Results === null || (Array.isArray(report.Results)
       && report.Results.every((result) => result !== null && typeof result === 'object' && !Array.isArray(result)
         && ['Vulnerabilities', 'Secrets', 'Misconfigurations'].every((key) => result[key] === undefined || Array.isArray(result[key])))));
-  const vulnerabilities = validReport ? findings(report, 'Vulnerabilities') : [];
+  const vulnerabilities = validReport ? findings(report, 'Vulnerabilities', meta.kind === 'filesystem') : [];
   const secrets = validReport ? findings(report, 'Secrets') : [];
   const misconfigurations = validReport ? findings(report, 'Misconfigurations') : [];
   const scanOk = (meta.scan_succeeded ?? meta.scan_ok) === true && validReport;
@@ -297,6 +306,37 @@ function findingLocation(finding, start, end) {
   return `${file}:${start}${Number.isInteger(end) && end > start ? '–' + end : ''}`;
 }
 
+function repositoryPath(value) {
+  const file = typeof value === 'string' ? value.replace(/^\.\//, '').replace(/^\.trivy-scope\//, '') : '';
+  const parts = file.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..' || /[:\\\x00-\x1f\x7f]/.test(part))) return '';
+  return file;
+}
+
+function summaryLocation(scan, file, start, end) {
+  const pathInRepo = repositoryPath(file);
+  const sourceFile = scan.kind === 'filesystem' || (scan.kind === 'dockerfile' && pathInRepo === repositoryPath(scan.target));
+  if (!sourceFile || !pathInRepo || !owner || !repositoryParts.length || !/^[0-9a-f]{7,40}$/i.test(scan.commitId)) {
+    return markdown(findingLocation({ target: file }, start, end) || '—');
+  }
+  const label = findingLocation({ target: pathInRepo }, start, end);
+  const anchor = Number.isSafeInteger(start) && start > 0
+    ? `#L${start}${Number.isSafeInteger(end) && end > start ? '-L' + end : ''}` : '';
+  const encodedFile = pathInRepo.split('/').map(part => encodeURIComponent(part)).join('/');
+  const url = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${summaryRepository}/blob/${scan.commitId}/${encodedFile}${anchor}`;
+  return `<a href="${html(url)}"><code>${html(label).replace(/\|/g, '&#124;')}</code></a>`;
+}
+
+function vulnerabilityLocation(scan, finding) {
+  const ranges = Array.isArray(finding.packageLocations)
+    ? finding.packageLocations.filter(loc => Number.isSafeInteger(loc?.StartLine) && loc.StartLine > 0) : [];
+  if (scan.kind === 'filesystem' && finding.target && ranges.length) {
+    return [...new Set(ranges.map(loc => summaryLocation(scan, finding.target, loc.StartLine, loc.EndLine)))].join('<br>');
+  }
+  const file = scan.kind === 'filesystem' ? finding.target || finding.PkgPath : finding.PkgPath || finding.target;
+  return summaryLocation(scan, file);
+}
+
 const targetsTable = scans.length ? markdownTable(['Target', 'Findings', 'Finding policy', 'Result'], scans.map(scan => [
   `${markdown(scan.kind)}: ${markdown(scan.target)}`, findingCounts(scan), scanPolicy(scan), summaryScanResult(scan),
 ])) : 'No scan results were received.\n';
@@ -306,7 +346,7 @@ const detailHeaders = [...(singleImage ? [] : ['Scan target']), 'Severity', 'Tit
 const secretRows = scans.flatMap(scan => scan.secrets.map(finding => [
   ...(singleImage ? [] : [markdown(scan.target)]),
   summarySeverity(finding.Severity), markdown(finding.Title), markdown(finding.RuleID),
-  markdown(findingLocation(finding, finding.StartLine, finding.EndLine) || '—'),
+  summaryLocation(scan, finding.target, finding.StartLine, finding.EndLine),
 ]));
 addSummaryDetails(`🔑 Secrets (${secretRows.length})`, secretRows.length
   ? markdownTable(detailHeaders, secretRows) : 'No secrets reported.\n', secretRows.length > 0);
@@ -314,7 +354,7 @@ addSummaryDetails(`🔑 Secrets (${secretRows.length})`, secretRows.length
 const misconfigurationRows = scans.flatMap(scan => scan.misconfigurations.map(finding => [
   ...(singleImage ? [] : [markdown(scan.target)]),
   summarySeverity(finding.Severity), markdown(finding.Title), findingLink(finding.ID || 'Unknown', finding.PrimaryURL),
-  markdown(findingLocation(finding, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine) || '—'),
+  summaryLocation(scan, finding.target, finding.CauseMetadata?.StartLine ?? finding.StartLine, finding.CauseMetadata?.EndLine ?? finding.EndLine),
   markdown(finding.Resolution),
 ]));
 addSummaryDetails(`⚙️ Misconfigurations (${misconfigurationRows.length})`, misconfigurationRows.length
@@ -336,14 +376,14 @@ if (cveGroups.size) {
     const severity = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].find(level => group.some(({ finding }) => finding.Severity === level)) || 'UNKNOWN';
     const affected = new Map();
     for (const { scan, finding } of group) {
-      const fields = [finding.PkgName, finding.InstalledVersion, finding.FixedVersion, scan.target, finding.PkgPath || finding.target];
+      const fields = [finding.PkgName, finding.InstalledVersion, finding.FixedVersion, scan.target, vulnerabilityLocation(scan, finding)];
       const key = JSON.stringify([finding.ecosystem, ...fields]);
       affected.set(key, fields);
     }
     const entries = [...affected.values()];
     return [
       findingLink(first.VulnerabilityID || 'Unknown', first.PrimaryURL), summarySeverity(severity),
-      ...[0, 1, 2, 3, 4].map(column => entries.map(fields => markdown(fields[column])).join('<br>')),
+      ...[0, 1, 2, 3].map(column => entries.map(fields => markdown(fields[column])).join('<br>')), entries.map(fields => fields[4]).join('<br>'),
     ];
   });
   addSummaryDetails(`🛡️ Vulnerabilities (${cveGroups.size} unique CVE/advisory ${cveGroups.size === 1 ? 'ID' : 'IDs'} · ${totals.vulnerabilities} ${totals.vulnerabilities === 1 ? 'finding' : 'findings'})`,
